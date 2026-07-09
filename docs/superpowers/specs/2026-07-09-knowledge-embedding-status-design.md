@@ -33,7 +33,8 @@ Upload flow:
 - Parse and chunk the file.
 - Mark `embedding_status=running` before calling the embedding provider.
 - On successful embedding/vector-store write, save chunks and mark `status=parsed`, `embedding_status=succeeded`, `embedding_dimension`, and `last_embedded_at`.
-- On failure, mark `status=failed`, `embedding_status=failed`, and `embedding_error`, then return the existing `400` parse failure response.
+- If parsing fails, mark `status=failed`, `embedding_status=failed`, and `embedding_error`, then return the existing `400` parse failure response.
+- If parsing succeeds but embedding fails, keep `status=parsed`, mark `embedding_status=failed`, and save `embedding_error`; the document can still participate in keyword fallback search.
 
 Manual reindex flow:
 
@@ -42,7 +43,7 @@ Manual reindex flow:
 - Increment `embedding_retry_count` for manual reindex attempts.
 - Return the same `KnowledgeDocumentOut` shape as upload/list.
 
-The upload and reindex flows should share the same internal rebuild function.
+The upload and reindex flows should share the same parsing, chunking, embedding, and status semantics.
 
 ## Frontend Behavior
 

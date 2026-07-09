@@ -23,6 +23,7 @@ from app.modules.knowledge.service import (
     list_knowledge_base_documents,
     list_knowledge_bases,
     list_rag_conversation_messages,
+    reindex_knowledge_document,
     stream_chat_with_knowledge_base,
     upload_knowledge_document,
 )
@@ -90,6 +91,18 @@ async def download_document(document_id: str, db: Session = Depends(get_db)):
 async def remove_document(document_id: str, db: Session = Depends(get_db)):
     delete_knowledge_document(db, document_id, vector_store=get_vector_store())
     return success(message="deleted")
+
+
+@router.post("/knowledge-documents/{document_id}/reindex")
+async def reindex_document(document_id: str, db: Session = Depends(get_db)):
+    document = reindex_knowledge_document(
+        db,
+        document_id,
+        embed_texts=embed_texts,
+        expand_chunk_queries=None,
+        vector_store=get_vector_store(),
+    )
+    return success(document.model_dump(mode="json"), message="reindexed")
 
 
 @router.post("/rag/chat")

@@ -6,6 +6,7 @@ import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded'
 import DownloadRoundedIcon from '@mui/icons-material/DownloadRounded'
 import Inventory2RoundedIcon from '@mui/icons-material/Inventory2Rounded'
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
+import SyncRoundedIcon from '@mui/icons-material/SyncRounded'
 import {
   Alert,
   Box,
@@ -30,6 +31,7 @@ import {
   downloadKnowledgeDocument,
   listKnowledgeBases,
   listKnowledgeDocuments,
+  reindexKnowledgeDocument,
   uploadKnowledgeDocument,
 } from '../api/knowledge'
 import type { KnowledgeBase, KnowledgeDocument } from '../types/knowledge'
@@ -59,6 +61,7 @@ export function KnowledgePage({ onOpenAssistant }: KnowledgePageProps) {
   const [error, setError] = useState<string | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<KnowledgeDocumentRow | null>(null)
   const [isDeleting, setIsDeleting] = useState(false)
+  const [reindexingDocumentId, setReindexingDocumentId] = useState<string | null>(null)
 
   const visibleBases = useMemo(
     () => bases.filter((base) => (documentsByBaseId[base.id]?.length ?? base.document_count) > 0),
@@ -219,6 +222,34 @@ export function KnowledgePage({ onOpenAssistant }: KnowledgePageProps) {
     }
   }
 
+  async function handleReindexDocument(document: KnowledgeDocumentRow) {
+    setReindexingDocumentId(document.id)
+    setError(null)
+    try {
+      const updated = await reindexKnowledgeDocument(document.id)
+      setDocumentsByBaseId((current) => ({
+        ...current,
+        [document.knowledge_base_id]: (current[document.knowledge_base_id] ?? []).map((item) =>
+          item.id === updated.id ? updated : item,
+        ),
+      }))
+      setBases((current) =>
+        current.map((base) =>
+          base.id === document.knowledge_base_id
+            ? {
+                ...base,
+                chunk_count: Math.max(0, base.chunk_count - document.chunk_count + updated.chunk_count),
+              }
+            : base,
+        ),
+      )
+    } catch (reindexError) {
+      setError(reindexError instanceof Error ? reindexError.message : '重新向量化失败')
+    } finally {
+      setReindexingDocumentId(null)
+    }
+  }
+
   function handleDeleteDocument(document: KnowledgeDocumentRow) {
     setDeleteTarget(document)
   }
@@ -365,10 +396,14 @@ export function KnowledgePage({ onOpenAssistant }: KnowledgePageProps) {
                 </Box>
                 <span className="knowledge-category-pill">{document.baseName}</span>
                 <span>{formatFileSize(document.file_size)}</span>
-                <span className="knowledge-status">
-                  <span className={document.status === 'parsed' ? 'dot parsed' : 'dot'} />
-                  {document.status === 'parsed' ? '已完成' : '未知'}
-                </span>
+                <Box className="knowledge-status-stack">
+                  <StatusPill status={document.status} label={getParsingStatusLabel(document.status)} />
+                  <Tooltip title={document.embedding_error || ''} disableHoverListener={!document.embedding_error}>
+                    <span>
+                      <StatusPill status={document.embedding_status} label={getEmbeddingStatusLabel(document)} />
+                    </span>
+                  </Tooltip>
+                </Box>
                 <span>0</span>
                 <span>{formatDateTime(document.created_at)}</span>
                 <Box className="knowledge-row-actions">
@@ -376,6 +411,18 @@ export function KnowledgePage({ onOpenAssistant }: KnowledgePageProps) {
                     <IconButton size="small" aria-label="下载" onClick={() => void handleDownloadDocument(document)}>
                       <DownloadRoundedIcon />
                     </IconButton>
+                  </Tooltip>
+                  <Tooltip title="重新向量化">
+                    <span>
+                      <IconButton
+                        size="small"
+                        aria-label="重新向量化"
+                        disabled={reindexingDocumentId === document.id}
+                        onClick={() => void handleReindexDocument(document)}
+                      >
+                        <SyncRoundedIcon />
+                      </IconButton>
+                    </span>
                   </Tooltip>
                   <Tooltip title="删除">
                     <IconButton size="small" aria-label="删除" onClick={() => void handleDeleteDocument(document)}>
@@ -441,6 +488,40 @@ function StatCard({
       </Box>
     </Paper>
   )
+}
+
+function StatusPill({ status, label }: { status: string; label: string }) {
+  return (
+    <span className={`knowledge-status ${getStatusTone(status)}`}>
+      <span className="dot" />
+      {label}
+    </span>
+  )
+}
+
+function getParsingStatusLabel(status: string) {
+  if (status === 'parsed') return '解析完成'
+  if (status === 'parsing') return '解析中'
+  if (status === 'failed') return '解析失败'
+  if (status === 'uploaded') return '已上传'
+  return status || '未知'
+}
+
+function getEmbeddingStatusLabel(document: KnowledgeDocument) {
+  if (document.embedding_status === 'succeeded') {
+    return document.embedding_dimension ? `向量完成 · ${document.embedding_dimension}维` : '向量完成'
+  }
+  if (document.embedding_status === 'running') return '向量化中'
+  if (document.embedding_status === 'failed') return '向量失败'
+  if (document.embedding_status === 'pending') return '待向量化'
+  return document.embedding_status || '向量未知'
+}
+
+function getStatusTone(status: string) {
+  if (status === 'parsed' || status === 'succeeded') return 'status-succeeded'
+  if (status === 'parsing' || status === 'running') return 'status-running'
+  if (status === 'failed') return 'status-failed'
+  return 'status-pending'
 }
 
 function formatFileSize(size: number) {

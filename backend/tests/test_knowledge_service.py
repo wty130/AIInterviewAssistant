@@ -7,6 +7,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.core.config import settings
 from app.core.database import Base
+from app.modules.knowledge import service as knowledge_service
 from app.modules.knowledge.models import DocumentChunk
 from app.modules.knowledge.schemas import KnowledgeBaseCreate, RagChatCreate
 from app.modules.knowledge.service import (
@@ -136,6 +137,91 @@ class KnowledgeServiceTest(unittest.TestCase):
         self.assertGreaterEqual(document.chunk_count, 1)
         self.assertGreaterEqual(len(chunks), 1)
         self.assertIn("KV Cache", chunks[0].content)
+
+    def test_upload_records_embedding_metadata(self):
+        knowledge_base = create_knowledge_base(self.db, KnowledgeBaseCreate(name="Embedding 状态"))
+
+        def fake_embed_texts(texts: list[str]) -> list[list[float]]:
+            return [[0.1, 0.2, 0.3] for _ in texts]
+
+        document = asyncio.run(
+            upload_knowledge_document(
+                self.db,
+                knowledge_base.id,
+                FakeUploadFile("embedding-note.txt", "向量化成功状态测试。".encode("utf-8")),
+                embed_texts=fake_embed_texts,
+            )
+        )
+        self.saved_paths.append(document.file_path)
+
+        self.assertEqual(getattr(document, "embedding_status", None), "succeeded")
+        self.assertIsNone(getattr(document, "embedding_error", "unexpected"))
+        self.assertEqual(getattr(document, "embedding_retry_count", None), 0)
+        self.assertEqual(getattr(document, "embedding_dimension", None), 3)
+        self.assertIsNotNone(getattr(document, "last_embedded_at", None))
+
+    def test_upload_records_embedding_failure(self):
+        knowledge_base = create_knowledge_base(self.db, KnowledgeBaseCreate(name="Embedding 失败"))
+
+        def failing_embed_texts(_texts: list[str]) -> list[list[float]]:
+            raise RuntimeError("embedding provider unavailable")
+
+        document = asyncio.run(
+            upload_knowledge_document(
+                self.db,
+                knowledge_base.id,
+                FakeUploadFile("embedding-fail.txt", "向量化失败状态测试。".encode("utf-8")),
+                embed_texts=failing_embed_texts,
+            )
+        )
+        self.saved_paths.append(document.file_path)
+
+        documents = list_knowledge_base_documents(self.db, knowledge_base.id)
+        self.assertEqual(len(documents), 1)
+        self.assertEqual(getattr(documents[0], "status", None), "parsed")
+        self.assertEqual(getattr(documents[0], "embedding_status", None), "failed")
+        self.assertIn("embedding provider unavailable", getattr(documents[0], "embedding_error", "") or "")
+
+    def test_reindex_knowledge_document_rebuilds_chunks_and_vectors(self):
+        knowledge_base = create_knowledge_base(self.db, KnowledgeBaseCreate(name="重新向量化"))
+        vector_store = FakeVectorStore()
+
+        def first_embed_texts(texts: list[str]) -> list[list[float]]:
+            return [[1.0, 0.0] for _ in texts]
+
+        document = asyncio.run(
+            upload_knowledge_document(
+                self.db,
+                knowledge_base.id,
+                FakeUploadFile("reindex-note.txt", "旧内容。".encode("utf-8")),
+                embed_texts=first_embed_texts,
+                vector_store=vector_store,
+            )
+        )
+        self.saved_paths.append(document.file_path)
+        stored_path = settings.project_root / document.file_path
+        stored_path.write_text("新内容用于重新向量化。", encoding="utf-8")
+
+        def second_embed_texts(texts: list[str]) -> list[list[float]]:
+            return [[0.0, 1.0, 0.5] for _ in texts]
+
+        reindex = getattr(knowledge_service, "reindex_knowledge_document", None)
+        self.assertTrue(callable(reindex))
+
+        updated = reindex(
+            self.db,
+            document.id,
+            embed_texts=second_embed_texts,
+            vector_store=vector_store,
+        )
+        chunks = list_document_chunks(self.db, document.id)
+
+        self.assertEqual(updated.status, "parsed")
+        self.assertEqual(getattr(updated, "embedding_status", None), "succeeded")
+        self.assertEqual(getattr(updated, "embedding_retry_count", None), 1)
+        self.assertEqual(getattr(updated, "embedding_dimension", None), 3)
+        self.assertIn("新内容", chunks[0].content)
+        self.assertTrue(all(record["vector"] == [0.0, 1.0, 0.5] for record in vector_store.records.values()))
 
     def test_upload_markdown_document_parses_headings_and_content(self):
         knowledge_base = create_knowledge_base(self.db, KnowledgeBaseCreate(name="Markdown 资料"))

@@ -533,10 +533,14 @@ export function AssistantPage({ onOpenKnowledge }: AssistantPageProps) {
                         </Typography>
                       )}
                       {message.role === 'assistant' ? (
-                        renderAssistantContent(
-                          message.content || (message.isStreaming ? '正在检索知识库并生成回答...' : '暂无回答'),
-                          Boolean(message.result?.degraded),
-                          message.result?.sources ?? [],
+                        message.isStreaming && !message.content ? (
+                          <AssistantTypingIndicator />
+                        ) : (
+                          renderAssistantContent(
+                            message.content || '暂无回答',
+                            Boolean(message.result?.degraded),
+                            message.result?.sources ?? [],
+                          )
                         )
                       ) : (
                         <Typography component="p">
@@ -545,7 +549,12 @@ export function AssistantPage({ onOpenKnowledge }: AssistantPageProps) {
                       )}
                       {message.role === 'assistant' && message.isStreaming && (
                         <Typography component="span" className="assistant-message-status">
-                          生成中
+                          正在生成
+                          <span aria-hidden="true" className="assistant-loading-inline-dots">
+                            <i />
+                            <i />
+                            <i />
+                          </span>
                         </Typography>
                       )}
                       {message.role === 'assistant' && message.content && !message.isStreaming && (
@@ -709,6 +718,23 @@ function renderAssistantContent(content: string, degraded: boolean, sources: Rag
       )}
       <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>
       {sources.length > 0 && <AssistantSources sources={sources} />}
+    </Box>
+  )
+}
+
+function AssistantTypingIndicator() {
+  return (
+    <Box className="assistant-typing-indicator" role="status" aria-live="polite">
+      <Box className="assistant-typing-dots" aria-hidden="true">
+        <span />
+        <span />
+        <span />
+      </Box>
+      <Box className="assistant-typing-copy">
+        <Typography component="strong">正在检索知识库</Typography>
+        <Typography component="span">匹配相关片段并组织回答</Typography>
+      </Box>
+      <Box className="assistant-typing-scan" aria-hidden="true" />
     </Box>
   )
 }

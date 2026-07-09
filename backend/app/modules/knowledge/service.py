@@ -37,6 +37,10 @@ CHUNK_OVERLAP = 120
 RRF_K = 60
 STREAM_TOKEN_CHARS = 28
 STREAM_TOKEN_DELAY_SECONDS = 0.02
+EMBEDDING_STATUS_PENDING = "pending"
+EMBEDDING_STATUS_RUNNING = "running"
+EMBEDDING_STATUS_SUCCEEDED = "succeeded"
+EMBEDDING_STATUS_FAILED = "failed"
 
 logger = logging.getLogger(__name__)
 
@@ -115,6 +119,8 @@ async def upload_knowledge_document(
         file_path=relative_path,
         file_size=len(content),
         status="parsing",
+        embedding_status=EMBEDDING_STATUS_PENDING,
+        embedding_retry_count=0,
         created_at=now,
         updated_at=now,
     )
@@ -132,6 +138,8 @@ async def upload_knowledge_document(
 
         document.content_text = text
         document.status = "parsed"
+        document.embedding_status = EMBEDDING_STATUS_RUNNING
+        document.embedding_error = None
         document.updated_at = datetime.now(timezone.utc)
         db.query(DocumentChunk).filter(DocumentChunk.document_id == document.id).delete()
 
@@ -142,7 +150,7 @@ async def upload_knowledge_document(
         ]
         # searchText 优先使用 embedding_text（含上下文前缀），其次才是纯 raw_text
         search_texts = [metadata["searchText"] for metadata in chunk_metadata]
-        chunk_embeddings = _embed_search_texts(search_texts, embed_texts)
+        chunk_embeddings, embedding_error = _embed_search_texts(search_texts, embed_texts)
 
         chunk_records: list[DocumentChunk] = []
         for index, rec in enumerate(chunk_records_raw):
@@ -160,9 +168,12 @@ async def upload_knowledge_document(
         db.flush()
         _write_pgvector_embeddings(db, chunk_records, chunk_embeddings)
         _write_vector_store_embeddings(vector_store, knowledge_base.id, document, chunk_records, chunk_embeddings)
+        _apply_embedding_result(document, chunk_embeddings, embedding_error, embed_texts is not None)
         db.commit()
     except Exception as exc:
         document.status = "failed"
+        document.embedding_status = EMBEDDING_STATUS_FAILED
+        document.embedding_error = str(exc)
         document.updated_at = datetime.now(timezone.utc)
         db.commit()
         raise HTTPException(
@@ -203,6 +214,26 @@ def delete_knowledge_document(db: Session, document_id: str, vector_store: Vecto
 
     db.delete(document)
     db.commit()
+
+
+def reindex_knowledge_document(
+    db: Session,
+    document_id: str,
+    embed_texts: EmbeddingClient | None = None,
+    expand_chunk_queries: ChunkExpansionClient | None = None,
+    vector_store: VectorStoreClient | None = None,
+) -> KnowledgeDocumentOut:
+    document = _get_knowledge_document_or_404(db, document_id)
+    document.embedding_retry_count = (document.embedding_retry_count or 0) + 1
+    _rebuild_knowledge_document_from_file(
+        db,
+        document,
+        embed_texts=embed_texts,
+        expand_chunk_queries=expand_chunk_queries,
+        vector_store=vector_store,
+    )
+    db.refresh(document)
+    return _document_to_out(document)
 
 
 def list_document_chunks(db: Session, document_id: str) -> list[DocumentChunkOut]:
@@ -452,6 +483,67 @@ def list_rag_conversation_messages(db: Session, conversation_id: str) -> list[Ra
         .all()
     )
     return [_message_to_out(message) for message in messages]
+
+
+def _rebuild_knowledge_document_from_file(
+    db: Session,
+    document: KnowledgeDocument,
+    embed_texts: EmbeddingClient | None,
+    expand_chunk_queries: ChunkExpansionClient | None,
+    vector_store: VectorStoreClient | None,
+) -> None:
+    file_path = _resolve_document_file_path(document, require_exists=True)
+    extension = Path(document.file_name).suffix.lower()
+
+    try:
+        text = parse_knowledge_file(file_path, extension)
+        processor = DocumentProcessor(chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP)
+        chunk_records_raw = processor.process(text, source=document.file_name)
+
+        document.content_text = text
+        document.status = "parsed"
+        document.embedding_status = EMBEDDING_STATUS_RUNNING
+        document.embedding_error = None
+        document.updated_at = datetime.now(timezone.utc)
+        db.query(DocumentChunk).filter(DocumentChunk.document_id == document.id).delete()
+        if vector_store:
+            vector_store.delete_document(document.id)
+
+        chunk_metadata = [
+            _build_chunk_metadata(document.file_name, rec, expand_chunk_queries)
+            for rec in chunk_records_raw
+        ]
+        search_texts = [metadata["searchText"] for metadata in chunk_metadata]
+        chunk_embeddings, embedding_error = _embed_search_texts(search_texts, embed_texts)
+
+        chunk_records: list[DocumentChunk] = []
+        for index, rec in enumerate(chunk_records_raw):
+            chunk_record = DocumentChunk(
+                id=str(uuid4()),
+                document_id=document.id,
+                chunk_index=index,
+                content=rec["raw_text"],
+                embedding=chunk_embeddings[index] if index < len(chunk_embeddings) else None,
+                metadata_json=chunk_metadata[index],
+            )
+            chunk_records.append(chunk_record)
+            db.add(chunk_record)
+
+        db.flush()
+        _write_pgvector_embeddings(db, chunk_records, chunk_embeddings)
+        _write_vector_store_embeddings(vector_store, document.knowledge_base_id, document, chunk_records, chunk_embeddings)
+        _apply_embedding_result(document, chunk_embeddings, embedding_error, embed_texts is not None)
+        db.commit()
+    except Exception as exc:
+        document.status = "failed"
+        document.embedding_status = EMBEDDING_STATUS_FAILED
+        document.embedding_error = str(exc)
+        document.updated_at = datetime.now(timezone.utc)
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Failed to reindex document: {exc}",
+        ) from exc
 
 
 def parse_knowledge_file(file_path: Path, extension: str) -> str:
@@ -999,14 +1091,41 @@ def _build_chunk_metadata(
     return metadata
 
 
-def _embed_search_texts(texts: list[str], embed_texts: EmbeddingClient | None) -> list[list[float] | None]:
+def _embed_search_texts(
+    texts: list[str],
+    embed_texts: EmbeddingClient | None,
+) -> tuple[list[list[float] | None], str | None]:
     if not embed_texts or not texts:
-        return [None for _text in texts]
+        return [None for _text in texts], None
     try:
         vectors = embed_texts(texts)
-    except Exception:
-        return [None for _text in texts]
-    return [_normalize_embedding_vector(vector) for vector in vectors]
+    except Exception as exc:
+        return [None for _text in texts], str(exc)
+    return [_normalize_embedding_vector(vector) for vector in vectors], None
+
+
+def _apply_embedding_result(
+    document: KnowledgeDocument,
+    embeddings: list[list[float] | None],
+    embedding_error: str | None,
+    attempted_embedding: bool,
+) -> None:
+    first_embedding = next((embedding for embedding in embeddings if embedding), None)
+    if first_embedding:
+        document.embedding_status = EMBEDDING_STATUS_SUCCEEDED
+        document.embedding_error = None
+        document.embedding_dimension = len(first_embedding)
+        document.last_embedded_at = datetime.now(timezone.utc)
+        return
+
+    document.embedding_dimension = None
+    if attempted_embedding:
+        document.embedding_status = EMBEDDING_STATUS_FAILED
+        document.embedding_error = embedding_error or "Embedding provider returned no vectors"
+        return
+
+    document.embedding_status = EMBEDDING_STATUS_PENDING
+    document.embedding_error = None
 
 
 def _normalize_embedding_vector(vector: list[float]) -> list[float] | None:
@@ -1412,6 +1531,11 @@ def _document_to_out(document: KnowledgeDocument) -> KnowledgeDocumentOut:
         file_path=document.file_path,
         file_size=document.file_size,
         status=document.status,
+        embedding_status=document.embedding_status,
+        embedding_error=document.embedding_error,
+        embedding_retry_count=document.embedding_retry_count or 0,
+        embedding_dimension=document.embedding_dimension,
+        last_embedded_at=document.last_embedded_at,
         chunk_count=len(document.chunks or []),
         created_at=document.created_at,
         updated_at=document.updated_at,

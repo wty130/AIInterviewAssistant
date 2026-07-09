@@ -124,6 +124,23 @@ export async function deleteKnowledgeDocument(documentId: string): Promise<void>
   }
 }
 
+export async function reindexKnowledgeDocument(documentId: string): Promise<KnowledgeDocument> {
+  const response = await fetch(`${API_URL}/knowledge-documents/${documentId}/reindex`, {
+    method: 'POST',
+  })
+
+  const result = (await response.json().catch(() => null)) as
+    | ApiResponse<KnowledgeDocument>
+    | ApiErrorResponse
+    | null
+
+  if (!response.ok || !isApiSuccess(result)) {
+    throw new Error(resolveKnowledgeError(result))
+  }
+
+  return result.data
+}
+
 export async function chatWithKnowledgeBase(payload: {
   knowledge_base_id: string
   conversation_id?: string

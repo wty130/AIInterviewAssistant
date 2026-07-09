@@ -26,6 +26,11 @@ class KnowledgeDocumentOut(BaseModel):
     file_path: str
     file_size: int
     status: str
+    embedding_status: str = "pending"
+    embedding_error: Optional[str] = None
+    embedding_retry_count: int = 0
+    embedding_dimension: Optional[int] = None
+    last_embedded_at: Optional[datetime] = None
     chunk_count: int = 0
     created_at: datetime
     updated_at: datetime

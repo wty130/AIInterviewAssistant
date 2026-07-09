@@ -129,7 +129,7 @@
 .knowledge-table-head,
 .knowledge-table-row {
   display: grid;
-  grid-template-columns: minmax(340px, 2.5fr) minmax(120px, 0.7fr) 120px 120px 90px 170px 110px;
+  grid-template-columns: minmax(320px, 2.3fr) minmax(120px, 0.7fr) 110px 190px 80px 160px 150px;
   align-items: center;
   gap: 18px;
 }
@@ -201,37 +201,46 @@
   font-weight: 850;
 }
 
+.knowledge-status-stack {
+  display: grid;
+  gap: 6px;
+  align-content: center;
+}
+
 .knowledge-status {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   color: #586a83;
+  font-size: 13px;
   font-weight: 850;
+  white-space: nowrap;
 }
 
 .knowledge-status .dot {
-  width: 16px;
-  height: 16px;
-  border: 2px solid #23c66f;
+  width: 10px;
+  height: 10px;
+  border: 0;
   border-radius: 999px;
-  position: relative;
+  background: #94a3b8;
 }
 
-.knowledge-status .dot::after {
-  content: '';
-  position: absolute;
-  left: 4px;
-  top: 2px;
-  width: 4px;
-  height: 8px;
-  border: solid #23c66f;
-  border-width: 0 2px 2px 0;
-  transform: rotate(45deg);
+.knowledge-status.status-succeeded .dot {
+  background: #23c66f;
+}
+
+.knowledge-status.status-running .dot {
+  background: #f59e0b;
+}
+
+.knowledge-status.status-failed .dot {
+  background: #ef4444;
 }
 
 .knowledge-row-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
 }
 
@@ -587,6 +596,89 @@
   font-weight: 750;
 }
 
+.assistant-typing-indicator {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  min-width: min(360px, 100%);
+  padding: 14px 16px 16px;
+  overflow: hidden;
+  border: 1px solid #dfe7f3;
+  border-radius: 8px;
+  background: linear-gradient(180deg, #ffffff 0%, #fbfdff 100%);
+}
+
+.assistant-typing-dots {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  background: #eef0ff;
+  color: #6257ff;
+}
+
+.assistant-typing-dots span,
+.assistant-loading-inline-dots i {
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  animation: assistantTypingDot 900ms ease-in-out infinite;
+}
+
+.assistant-typing-dots span:nth-child(2),
+.assistant-loading-inline-dots i:nth-child(2) {
+  animation-delay: 120ms;
+}
+
+.assistant-typing-dots span:nth-child(3),
+.assistant-loading-inline-dots i:nth-child(3) {
+  animation-delay: 240ms;
+}
+
+.assistant-typing-copy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.assistant-typing-copy strong {
+  color: #1f2a44;
+  font-size: 14px;
+  font-weight: 900;
+}
+
+.assistant-typing-copy span {
+  color: #6b7c95;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.assistant-typing-scan {
+  position: relative;
+  grid-column: 1 / -1;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #e8eef7;
+}
+
+.assistant-typing-scan::after {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 42%;
+  border-radius: inherit;
+  background: #6257ff;
+  content: '';
+  animation: assistantTypingScan 1.2s ease-in-out infinite;
+}
+
 .assistant-message-content p,
 .assistant-message-content li {
   color: #26344d;
@@ -746,11 +838,25 @@
 }
 
 .assistant-message-status {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
   margin-top: 10px;
   color: #718198;
   font-size: 12px;
   font-weight: 800;
+}
+
+.assistant-loading-inline-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 5px;
+}
+
+.assistant-loading-inline-dots i {
+  width: 4px;
+  height: 4px;
+  opacity: 0.55;
 }
 
 .assistant-message-tools {
@@ -845,6 +951,34 @@
   color: #6257ff;
 }
 
+@keyframes assistantTypingDot {
+  0%,
+  80%,
+  100% {
+    opacity: 0.35;
+    transform: translateY(0);
+  }
+
+  40% {
+    opacity: 1;
+    transform: translateY(-3px);
+  }
+}
+
+@keyframes assistantTypingScan {
+  0% {
+    transform: translateX(-120%);
+  }
+
+  50% {
+    transform: translateX(90%);
+  }
+
+  100% {
+    transform: translateX(240%);
+  }
+}
+
 @media (max-width: 1440px) {
   .assistant-workbench-grid {
     grid-template-columns: 220px minmax(0, 1fr);
@@ -875,7 +1009,7 @@
 
   .knowledge-table-head,
   .knowledge-table-row {
-    min-width: 1180px;
+    min-width: 1280px;
   }
 
   .assistant-workbench-grid {

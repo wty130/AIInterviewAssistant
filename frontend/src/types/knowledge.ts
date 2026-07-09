@@ -15,6 +15,11 @@ export interface KnowledgeDocument {
   file_path: string
   file_size: number
   status: 'uploaded' | 'parsing' | 'parsed' | 'failed' | string
+  embedding_status: 'pending' | 'running' | 'succeeded' | 'failed' | string
+  embedding_error: string | null
+  embedding_retry_count: number
+  embedding_dimension: number | null
+  last_embedded_at: string | null
   chunk_count: number
   created_at: string
   updated_at: string
