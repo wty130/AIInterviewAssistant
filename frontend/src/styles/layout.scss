@@ -1,0 +1,42 @@
+.app-shell {
+  height: 100vh;
+  display: grid;
+  grid-template-columns: 320px minmax(0, 1fr);
+  background:
+    radial-gradient(circle at 58% 0%, rgba(255, 255, 255, 0.92), transparent 31%),
+    #eef3fb;
+  color: #1e293b;
+}
+
+.content {
+  height: 100vh;
+  min-width: 0;
+  padding: 51px 40px 64px 52px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.feature-placeholder {
+  min-height: 360px;
+  display: grid;
+  place-items: center;
+  border: 1px solid #cfd8e6;
+  border-radius: 14px;
+  color: #7d8fa8;
+  text-align: center;
+  box-shadow: none;
+}
+
+.feature-placeholder strong {
+  display: block;
+  color: #26344a;
+  font-size: 22px;
+  font-weight: 900;
+}
+
+.feature-placeholder span {
+  display: block;
+  margin-top: 8px;
+  font-size: 15px;
+  font-weight: 600;
+}

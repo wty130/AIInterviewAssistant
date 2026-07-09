@@ -1,0 +1,284 @@
+.resume-card {
+  width: 100%;
+  overflow: hidden;
+  border: 1px solid #cfd8e6;
+  border-radius: 14px;
+  background: #ffffff;
+  box-shadow:
+    0 18px 36px rgba(30, 41, 59, 0.09),
+    0 2px 5px rgba(30, 41, 59, 0.1),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.7);
+}
+
+.resume-card .MuiTable-root {
+  table-layout: fixed;
+  min-width: 920px;
+}
+
+.resume-card .MuiTableCell-root {
+  border-bottom: 1px solid #dfe6ef;
+  padding: 0 29px 0 31px;
+}
+
+.resume-card .MuiTableCell-root:first-of-type {
+  width: 49%;
+}
+
+.resume-card .MuiTableCell-root:nth-of-type(2) {
+  width: 14%;
+}
+
+.resume-card .MuiTableCell-root:nth-of-type(3) {
+  width: 16%;
+}
+
+.resume-card .MuiTableCell-root:nth-of-type(4) {
+  width: 14%;
+}
+
+.resume-card .MuiTableCell-root:last-of-type {
+  width: 7%;
+  padding-right: 23px;
+}
+
+.table-header .MuiTableCell-root {
+  height: 64px;
+  color: #63748f;
+  background: linear-gradient(#ffffff, #f8fafd);
+  border-bottom: 1px solid #cfd8e6;
+  font-size: 16px;
+  font-weight: 900;
+}
+
+.table-body {
+  min-height: 390px;
+}
+
+.resume-row {
+  height: 103px;
+}
+
+.resume-row:last-child .MuiTableCell-root {
+  border-bottom: 0;
+}
+
+.resume-name {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.file-icon {
+  width: 52px;
+  height: 52px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  border-radius: 15px;
+  color: #635bff;
+  background: #f0f3ff;
+}
+
+.resume-name strong {
+  min-width: 0;
+  overflow: hidden;
+  color: #26344a;
+  font-size: 21px;
+  font-weight: 900;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.resume-row time {
+  color: #71839b;
+  font-size: 22px;
+  font-weight: 500;
+}
+
+.score-cell {
+  display: flex;
+  align-items: center;
+  gap: 17px;
+}
+
+.score-progress {
+  width: 102px;
+  height: 10px;
+  border-radius: 999px;
+  background: #eef3f8;
+}
+
+.score-progress .MuiLinearProgress-bar {
+  border-radius: inherit;
+}
+
+.score-progress.good .MuiLinearProgress-bar {
+  background: #10bd7b;
+}
+
+.score-progress.warn .MuiLinearProgress-bar {
+  background: #ff970b;
+}
+
+.score-progress.danger .MuiLinearProgress-bar {
+  background: #ff3042;
+}
+
+.score-cell strong {
+  color: #26344a;
+  font-size: 23px;
+  font-weight: 900;
+}
+
+.score-empty {
+  color: #94a3b8;
+  font-size: 22px;
+  font-weight: 800;
+}
+
+.status-pill.MuiChip-root {
+  min-height: 36px;
+  height: 36px;
+  border-radius: 999px;
+  font-size: 17px;
+  font-weight: 900;
+  border: 0;
+}
+
+.status-pill.parsed {
+  color: #0fae79;
+  background: #e9fff4;
+}
+
+.status-pill.uploaded {
+  color: #71839b;
+  background: #f2f5f8;
+}
+
+.status-pill.parsing {
+  color: #635bff;
+  background: #eef0ff;
+}
+
+.status-pill.failed {
+  color: #ef4444;
+  background: #fff1f2;
+}
+
+.status-pill .MuiChip-icon {
+  color: currentColor;
+  margin-left: 10px;
+}
+
+.status-pill .MuiChip-label {
+  padding-inline: 13px;
+}
+
+.row-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 13px;
+}
+
+.icon-button.MuiIconButton-root {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  color: #9aadc4;
+  transition:
+    background 160ms ease,
+    color 160ms ease,
+    transform 160ms ease;
+}
+
+.icon-button.MuiIconButton-root:hover {
+  color: #ef4444;
+  background: #fff1f2;
+  transform: translateY(-1px);
+}
+
+.icon-button.subtle.MuiIconButton-root {
+  color: #c7d3e2;
+}
+
+.icon-button.subtle.MuiIconButton-root:hover {
+  color: #635bff;
+  background: #f1f3ff;
+}
+
+.empty-state {
+  min-height: 390px;
+  display: grid;
+  place-content: center;
+  gap: 8px;
+  color: #7d8fa8;
+  text-align: center;
+  border-top: 1px solid #e0e7f1;
+}
+
+.empty-state strong {
+  color: #26344a;
+  font-size: 22px;
+}
+
+.table-state {
+  min-height: 390px;
+  display: grid;
+  place-content: center;
+  gap: 14px;
+  color: #7d8fa8;
+  text-align: center;
+  border-top: 1px solid #e0e7f1;
+}
+
+.delete-resume-dialog .MuiDialog-paper {
+  border-radius: 12px;
+  border: 1px solid #dfe6ef;
+  box-shadow:
+    0 22px 54px rgba(30, 41, 59, 0.18),
+    0 2px 8px rgba(30, 41, 59, 0.08);
+}
+
+.delete-resume-dialog .MuiDialogTitle-root {
+  padding: 24px 24px 12px;
+}
+
+.delete-resume-dialog .MuiDialogContent-root {
+  padding: 0 24px 18px;
+}
+
+.delete-resume-dialog .MuiDialogActions-root {
+  gap: 12px;
+  padding: 0 24px 24px;
+}
+
+.delete-dialog-title {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.delete-dialog-title span {
+  color: #26344a;
+  font-size: 20px;
+  font-weight: 900;
+}
+
+.delete-dialog-icon {
+  width: 42px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  color: #ef4444;
+  background: #fff1f2;
+}
+
+.delete-dialog-copy {
+  color: #63748f;
+  font-size: 15px;
+  line-height: 1.8;
+}

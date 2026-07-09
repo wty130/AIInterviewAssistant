@@ -1,0 +1,200 @@
+.upload-page {
+  width: min(100%, 980px);
+  max-width: 980px;
+  margin: 0 auto;
+}
+
+.upload-dropzone {
+  min-height: 260px;
+  display: grid;
+  place-items: center;
+  padding: 34px 32px;
+  border: 1px dashed #b8c5d8;
+  border-radius: 16px;
+  background: #ffffff;
+  text-align: center;
+  box-shadow: none;
+  transition:
+    border-color 160ms ease,
+    background 160ms ease;
+}
+
+.upload-dropzone.is-dragging {
+  border-color: #635bff;
+  background: #f4f6ff;
+}
+
+.upload-dropzone-icon {
+  width: 64px;
+  height: 64px;
+  display: grid;
+  place-items: center;
+  border-radius: 16px;
+  color: #635bff;
+  background: #e9eeff;
+}
+
+.upload-dropzone-icon svg {
+  font-size: 34px;
+}
+
+.upload-dropzone h2 {
+  margin: 18px 0 8px;
+  color: #1f2a44;
+  font-size: 22px;
+  font-weight: 900;
+}
+
+.upload-dropzone p {
+  margin: 0;
+  color: #7d8fa8;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.upload-actions {
+  margin-top: 22px;
+  justify-content: center;
+}
+
+.upload-tip {
+  border: 1px solid #d6e4ff;
+  border-radius: 12px;
+}
+
+.upload-list {
+  overflow: hidden;
+  border: 1px solid #cfd8e6;
+  border-radius: 14px;
+  box-shadow: none;
+}
+
+.upload-list-header {
+  min-height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 24px;
+  border-bottom: 1px solid #dfe6ef;
+  background: linear-gradient(#ffffff, #f8fafd);
+}
+
+.upload-list-header h2 {
+  margin: 0;
+  color: #334155;
+  font-size: 18px;
+  font-weight: 900;
+}
+
+.upload-list-header span {
+  color: #7d8fa8;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.upload-empty {
+  min-height: 188px;
+  display: grid;
+  place-content: center;
+  gap: 8px;
+  color: #7d8fa8;
+  text-align: center;
+}
+
+.upload-empty strong {
+  color: #26344a;
+  font-size: 20px;
+}
+
+.upload-file-list {
+  gap: 0;
+}
+
+.upload-file-item {
+  min-height: 88px;
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr) 42px;
+  align-items: center;
+  gap: 16px;
+  padding: 18px 20px;
+  border-bottom: 1px solid #e4ebf4;
+}
+
+.upload-file-item:last-child {
+  border-bottom: 0;
+}
+
+.upload-file-icon {
+  width: 48px;
+  height: 48px;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  color: #635bff;
+  background: #eef3ff;
+}
+
+.upload-file-main {
+  min-width: 0;
+}
+
+.upload-file-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.upload-file-title strong {
+  min-width: 0;
+  overflow: hidden;
+  color: #26344a;
+  font-size: 17px;
+  font-weight: 900;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.upload-file-main > span {
+  display: block;
+  margin-top: 5px;
+  color: #7d8fa8;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.upload-file-main .MuiLinearProgress-root {
+  width: min(280px, 100%);
+  height: 6px;
+  margin-top: 10px;
+  border-radius: 999px;
+}
+
+.upload-status.MuiChip-root {
+  height: 28px;
+  border-radius: 999px;
+  font-weight: 800;
+}
+
+.upload-status.ready {
+  color: #64748b;
+  background: #f1f5f9;
+}
+
+.upload-status.uploading {
+  color: #4f46e5;
+  background: #e9eeff;
+}
+
+.upload-status.done {
+  color: #0fae79;
+  background: #e9fff4;
+}
+
+.upload-status.error {
+  color: #dc2626;
+  background: #fff1f2;
+}
+
+.upload-status .MuiChip-icon {
+  color: currentColor;
+}

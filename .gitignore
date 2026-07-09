@@ -1,0 +1,43 @@
+# Environment and local config
+.env
+.env.*
+!.env.example
+
+# Dependencies and package manager caches
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+dist-ssr/
+build/
+
+# Runtime data
+storage/
+*.log
+logs/
+
+# Local installers and downloaded third-party archives
+tools/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Local assistant/tooling state
+.agents/
+.claude/
+.codex/
+.tmp/
+
+# OS/editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json

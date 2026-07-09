@@ -1,0 +1,42 @@
+from datetime import datetime, timezone
+import uuid
+
+from sqlalchemy import Column, String, Integer, DateTime, Text, JSON, ForeignKey
+from sqlalchemy.orm import relationship
+
+from app.core.database import Base
+
+
+def get_utc_now():
+    return datetime.now(timezone.utc)
+
+
+class Resume(Base):
+    __tablename__ = "resumes"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    file_name = Column(String(255), nullable=False)
+    file_path = Column(String(512), nullable=False)
+    file_size = Column(Integer, nullable=False)
+    file_hash = Column(String(64), nullable=True)
+    content_text = Column(Text, nullable=True)
+    status = Column(String(50), nullable=False, default="uploaded")
+    created_at = Column(DateTime(timezone=True), default=get_utc_now)
+    updated_at = Column(DateTime(timezone=True), default=get_utc_now, onupdate=get_utc_now)
+
+    analyses = relationship("ResumeAnalysis", back_populates="resume", cascade="all, delete-orphan")
+
+
+class ResumeAnalysis(Base):
+    __tablename__ = "resume_analysis"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    resume_id = Column(String(36), ForeignKey("resumes.id", ondelete="CASCADE"), nullable=False)
+    overall_score = Column(Integer, nullable=True)
+    result_json = Column(JSON, nullable=True)
+    raw_ai_result = Column(Text, nullable=True)
+    usage_json = Column(JSON, nullable=True)
+    error_message = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=get_utc_now)
+
+    resume = relationship("Resume", back_populates="analyses")

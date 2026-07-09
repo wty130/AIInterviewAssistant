@@ -1,0 +1,161 @@
+.drawerPaper {
+  width: 85vw;
+  max-width: 1200px;
+  background-color: #f8fafc;
+}
+
+.drawerPaper {
+  width: 80vw !important;
+  max-width: none !important;
+  background-color: #f8fafc !important;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 24px;
+  background-color: #fff;
+}
+
+.headerActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.content {
+  padding: 24px;
+  overflow-y: auto;
+  height: 100%;
+}
+
+.card {
+  padding: 24px;
+  border-radius: 12px;
+  background-color: #fff;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+}
+
+.reportGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(360px, 420px);
+  gap: 24px;
+  align-items: start;
+}
+
+.mainColumn,
+.sideColumn {
+  min-width: 0;
+}
+
+.mainColumn {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.sideColumn {
+  width: 100%;
+}
+
+.radarChart {
+  width: 100%;
+  min-width: 320px;
+  height: 380px;
+  margin-top: 8px;
+}
+
+.scoreRow {
+  display: flex;
+  gap: 24px;
+}
+
+.scoreBox {
+  background-color: #f0fdf4;
+  padding: 16px 24px;
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.suggestionCard {
+  padding: 16px;
+  border-radius: 8px;
+  margin-bottom: 16px;
+  border-left: 4px solid transparent;
+
+  &.high {
+    background-color: #fef2f2;
+    border-left-color: #ef4444;
+  }
+  &.medium {
+    background-color: #fffbeb;
+    border-left-color: #f59e0b;
+  }
+  &.low {
+    background-color: #eff6ff;
+    border-left-color: #3b82f6;
+  }
+}
+
+.scanningIconContainer {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 24px;
+}
+
+.scanningIcon {
+  font-size: 48px !important;
+  color: #6366f1;
+  position: absolute;
+  animation: pulse 2s infinite ease-in-out;
+}
+
+.scanningProgress {
+  color: #c7d2fe !important;
+}
+
+@keyframes pulse {
+  0% { transform: scale(0.9); opacity: 0.7; }
+  50% { transform: scale(1.1); opacity: 1; }
+  100% { transform: scale(0.9); opacity: 0.7; }
+}
+
+.centerContainer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+}
+
+@media (max-width: 960px) {
+  .reportGrid {
+    grid-template-columns: 1fr;
+  }
+
+  .header {
+    align-items: flex-start;
+  }
+
+  .headerActions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .radarChart {
+    min-width: 0;
+    height: 340px;
+  }
+}
