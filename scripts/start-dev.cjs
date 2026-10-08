@@ -8,6 +8,7 @@ const frontendDir = path.join(root, "frontend");
 const pythonPath = "C:\\Users\\Administrator\\AppData\\Local\\Programs\\Python\\Python312\\python.exe";
 const nodePath = process.execPath;
 const vitePath = path.join(frontendDir, "node_modules", "vite", "bin", "vite.js");
+const backendRunner = path.join(__dirname, "run-backend-dev.py");
 
 function openLog(filePath) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -22,6 +23,18 @@ function requireFile(filePath, label) {
 
 function stopPortListeners(ports) {
   const psCommand = `
+    # The backend reload watcher does not own the port itself, so stop it by command line first.
+    Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
+      Where-Object { $_.CommandLine -like '*run-backend-dev.py*' } |
+      ForEach-Object {
+        $output = taskkill.exe /PID $_.ProcessId /T /F 2>&1
+        if ($LASTEXITCODE -eq 0) {
+          Write-Output "Stopped backend reload watcher PID $($_.ProcessId)"
+        } else {
+          Write-Output "Could not stop backend reload watcher PID $($_.ProcessId): $output"
+        }
+      }
+
     $ports = @(${ports.join(",")})
     foreach ($port in $ports) {
       Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue |
@@ -75,7 +88,8 @@ const services = [
   startService({
     name: "backend",
     command: pythonPath,
-    args: ["-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000"],
+    // Runs uvicorn with auto-reload on changes under backend/app, see run-backend-dev.py
+    args: [backendRunner],
     cwd: backendDir,
     outPath: path.join(backendDir, "backend.codex.out.log"),
     errPath: path.join(backendDir, "backend.codex.err.log"),

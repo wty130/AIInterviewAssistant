@@ -70,7 +70,7 @@
 - 前端默认地址：`http://127.0.0.1:5173`，如果端口被占用，Vite 会自动切到下一个可用端口。
 - 当前数据库：PostgreSQL `dbx`，连接配置以 `backend/.env` 的 `DATABASE_URL` 为准。
 - 固定启动命令：
-  - 一键后台启动：在项目根目录执行 `node .\scripts\start-dev.cjs`，后端按无 reload 模式启动，日志写入 `*.restart.*.log`
+  - 一键后台启动：在项目根目录执行 `node .\scripts\start-dev.cjs`，后端通过 `scripts/run-backend-dev.py` 启动并自动重载（监听 `backend/app` 下的 `.py` 改动），日志写入 `*.codex.*.log`
   - PowerShell 包装启动：在项目根目录执行 `powershell -ExecutionPolicy Bypass -File .\scripts\start-dev.ps1`
   - 手动启动后端：进入 `backend` 后执行 `python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000`
   - 手动启动前端：进入 `frontend` 后执行 `pnpm.cmd run dev -- --host 127.0.0.1 --port 5173`
