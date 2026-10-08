@@ -23,6 +23,11 @@
   time {
     font-size: 18px;
   }
+
+  .nav-items .nav-item {
+    gap: 12px;
+    padding: 12px;
+  }
 }
 
 @media (max-width: 860px) {
@@ -74,7 +79,7 @@
     gap: 10px;
   }
 
-  .nav-item {
+  .nav-items .nav-item {
     width: auto;
     min-height: 58px;
     grid-template-columns: 38px 1fr;
