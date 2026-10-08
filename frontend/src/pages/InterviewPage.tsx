@@ -36,24 +36,30 @@ import {
   listInterviewSessions,
 } from '../api/interview'
 import { listResumes } from '../api/resume'
-import type { InterviewAnswer, InterviewDetail, InterviewReport, InterviewSession } from '../types/interview'
+import type { InterviewAnswer, InterviewDetail, InterviewReport, InterviewSession, RubricKey } from '../types/interview'
 import type { Resume } from '../types/resume'
 import '../styles/interview.scss'
 
 interface InterviewPageProps {
   sessionId: string | null
   onBackToLibrary: () => void
+  onBackToKnowledge: () => void
   onBackToRecords: () => void
   onSessionSelected: (sessionId: string) => void
 }
 
-const rubricLabels = [
+// Only the dimensions present in a score are rendered, so one list serves both rubrics.
+const rubricLabels: ReadonlyArray<readonly [RubricKey, string]> = [
   ['relevance', '相关性'],
-  ['structure', '结构表达'],
+  ['accuracy', '准确性'],
+  ['principleDepth', '原理深度'],
   ['technicalDepth', '技术深度'],
+  ['structure', '结构表达'],
   ['projectSpecificity', '项目真实性'],
   ['measurableOutcome', '量化结果'],
-] as const
+]
+
+const REPORT_POINTS_PREVIEW_COUNT = 5
 
 const statusLabels: Record<string, string> = {
   created: '已创建',
@@ -66,6 +72,7 @@ const statusLabels: Record<string, string> = {
 export function InterviewPage({
   sessionId,
   onBackToLibrary,
+  onBackToKnowledge,
   onBackToRecords,
   onSessionSelected,
 }: InterviewPageProps) {
@@ -96,8 +103,7 @@ export function InterviewPage({
     const keyword = recordQuery.trim().toLowerCase()
     if (!keyword) return sessions
     return sessions.filter((item) => {
-      const resumeName = resumeNameById.get(item.resume_id) ?? ''
-      return `${resumeName} ${item.target_role}`.toLowerCase().includes(keyword)
+      return `${getSourceName(item, resumeNameById)} ${item.target_role}`.toLowerCase().includes(keyword)
     })
   }, [recordQuery, resumeNameById, sessions])
 
@@ -328,7 +334,7 @@ export function InterviewPage({
           <Table>
             <TableHead>
               <TableRow>
-                <TableCell>关联简历</TableCell>
+                <TableCell>面试来源</TableCell>
                 <TableCell>题目数</TableCell>
                 <TableCell>状态</TableCell>
                 <TableCell>得分</TableCell>
@@ -341,14 +347,17 @@ export function InterviewPage({
                 <TableRow key={item.id} hover>
                   <TableCell>
                     <Box className="interview-record-name">
-                      <Typography component="strong">
-                        {resumeNameById.get(item.resume_id) ?? '未知简历'}
+                      <Typography component="strong">{getSourceName(item, resumeNameById)}</Typography>
+                      <Typography component="span">
+                        {isKnowledgeSession(item) ? '知识库面试' : '简历面试'} · {item.target_role}
                       </Typography>
-                      <Typography component="span">{item.target_role}</Typography>
                     </Box>
                   </TableCell>
                   <TableCell>
-                    <Chip size="small" label={`${item.question_count} 题`} />
+                    <Chip
+                      size="small"
+                      label={item.follow_up_count ? `${item.question_count} 题 · 每题追问 ${item.follow_up_count}` : `${item.question_count} 题`}
+                    />
                   </TableCell>
                   <TableCell>
                     <Chip
@@ -399,7 +408,10 @@ export function InterviewPage({
           {!isRecordsLoading && !recordsError && filteredSessions.length === 0 && (
             <Box className="interview-record-state">
               <Typography color="text.secondary">暂无面试记录</Typography>
-              <Button variant="outlined" onClick={onBackToLibrary}>去简历库开始面试</Button>
+              <Box className="interview-record-state__actions">
+                <Button variant="outlined" onClick={onBackToLibrary}>去简历库开始面试</Button>
+                <Button variant="outlined" onClick={onBackToKnowledge}>去知识库开始面试</Button>
+              </Box>
             </Box>
           )}
         </Paper>
@@ -446,7 +458,9 @@ export function InterviewPage({
           <Box className="mock-question-card__content">
             <Typography variant="h6">生成面试题</Typography>
             <Typography color="text.secondary">
-              题目会基于简历摘要、AI 简历分析报告、目标岗位和难度生成。
+              {isKnowledgeSession(session)
+                ? `题目会从「${session.source_title ?? '所选知识库'}」中随机选取资料片段，结合目标岗位和难度生成。`
+                : '题目会基于简历摘要、AI 简历分析报告、目标岗位和难度生成。'}
             </Typography>
             {isGenerating && (
               <Alert severity="info" className="interview-generate-panel__status">
@@ -474,6 +488,7 @@ export function InterviewPage({
                     <Box className="mock-interviewer-line__meta">
                       <Typography component="strong">面试官</Typography>
                       <Chip size="small" label={`${session.target_role} · ${session.difficulty}`} />
+                      {currentQuestion.is_follow_up && <Chip size="small" color="secondary" label="追问" />}
                     </Box>
                     <Typography className="mock-question-bubble">
                       {currentQuestion.question}
@@ -502,7 +517,8 @@ export function InterviewPage({
                       </Box>
                     )}
                     <Typography>{activeAnswer.feedback || '暂无反馈'}</Typography>
-                    {activeAnswer.follow_up_question && (
+                    {/* Pre-generated follow-ups are asked as real questions, so the AI's suggestion would only confuse. */}
+                    {activeAnswer.follow_up_question && !session.follow_up_count && (
                       <Alert severity="info">追问：{activeAnswer.follow_up_question}</Alert>
                     )}
                   </Box>
@@ -527,7 +543,7 @@ export function InterviewPage({
                   <Box className="mock-feedback">
                     <Chip label={`最后一题评分：${activeAnswer.score ?? '-'}/100`} color="primary" />
                     <Typography>{activeAnswer.feedback || '暂无反馈'}</Typography>
-                    {activeAnswer.follow_up_question && (
+                    {activeAnswer.follow_up_question && !session.follow_up_count && (
                       <Alert severity="info">追问：{activeAnswer.follow_up_question}</Alert>
                     )}
                   </Box>
@@ -569,7 +585,11 @@ export function InterviewPage({
 
       <Box className="mock-interview-footer">
         <Button variant="outlined" onClick={onBackToRecords}>返回面试记录</Button>
-        <Button variant="outlined" onClick={onBackToLibrary}>返回简历库</Button>
+        {isKnowledgeSession(session) ? (
+          <Button variant="outlined" onClick={onBackToKnowledge}>返回知识库</Button>
+        ) : (
+          <Button variant="outlined" onClick={onBackToLibrary}>返回简历库</Button>
+        )}
       </Box>
     </Box>
   )
@@ -663,11 +683,11 @@ function InterviewReportView({ report, isLoading, isExporting, error, onExport, 
           <Box className="interview-report-grid">
             <Paper className="interview-report-card">
               <Typography variant="h6">主要亮点</Typography>
-              <ReportTagList items={report.strengths} emptyText="暂无明确亮点记录" color="success" />
+              <ReportPointList items={report.strengths} emptyText="暂无明确亮点记录" tone="success" />
             </Paper>
             <Paper className="interview-report-card">
               <Typography variant="h6">薄弱点</Typography>
-              <ReportTagList items={report.weaknesses} emptyText="暂无明确薄弱点记录" color="warning" />
+              <ReportPointList items={report.weaknesses} emptyText="暂无明确薄弱点记录" tone="warning" />
             </Paper>
             <Paper className="interview-report-card">
               <Typography variant="h6">练习主题</Typography>
@@ -681,7 +701,10 @@ function InterviewReportView({ report, isLoading, isExporting, error, onExport, 
               {report.question_reviews.map((item, index) => (
                 <Box className="interview-report-question" key={item.question_id}>
                   <Box className="interview-report-question__header">
-                    <Typography component="strong">第 {index + 1} 题</Typography>
+                    <Box className="interview-report-question__title-group">
+                      <Typography component="strong">第 {index + 1} 题</Typography>
+                      {item.is_follow_up && <Chip size="small" color="secondary" label="追问" />}
+                    </Box>
                     <Chip size="small" label={`${item.score ?? '-'} 分`} color="primary" />
                   </Box>
                   <Typography className="interview-report-question__title">{item.question}</Typography>
@@ -691,7 +714,7 @@ function InterviewReportView({ report, isLoading, isExporting, error, onExport, 
                   </Box>
                   <Typography color="text.secondary">{item.feedback || '暂无反馈'}</Typography>
                   {item.follow_up_question && (
-                    <Alert severity="info">追问：{item.follow_up_question}</Alert>
+                    <Alert severity="info">延伸思考：{item.follow_up_question}</Alert>
                   )}
                   {index < report.question_reviews.length - 1 && <Divider />}
                 </Box>
@@ -699,6 +722,37 @@ function InterviewReportView({ report, isLoading, isExporting, error, onExport, 
             </Box>
           </Paper>
         </>
+      )}
+    </Box>
+  )
+}
+
+interface ReportPointListProps {
+  items: string[]
+  emptyText: string
+  tone: 'success' | 'warning'
+}
+
+/** Sentence-length points shown in full; long lists collapse to a preview with an expand toggle. */
+function ReportPointList({ items, emptyText, tone }: ReportPointListProps) {
+  const [expanded, setExpanded] = useState(false)
+  if (items.length === 0) {
+    return <Typography color="text.secondary">{emptyText}</Typography>
+  }
+
+  const visibleItems = expanded ? items : items.slice(0, REPORT_POINTS_PREVIEW_COUNT)
+  const hiddenCount = items.length - REPORT_POINTS_PREVIEW_COUNT
+  return (
+    <Box className={`interview-report-points ${tone}`}>
+      <Box component="ul">
+        {visibleItems.map((item) => (
+          <li key={item}>{item}</li>
+        ))}
+      </Box>
+      {hiddenCount > 0 && (
+        <Button size="small" onClick={() => setExpanded((current) => !current)}>
+          {expanded ? '收起' : `展开全部（还有 ${hiddenCount} 条）`}
+        </Button>
       )}
     </Box>
   )
@@ -722,6 +776,15 @@ function ReportTagList({ items, emptyText, color }: ReportTagListProps) {
       ))}
     </Box>
   )
+}
+
+function isKnowledgeSession(session: InterviewSession) {
+  return session.knowledge_base_ids.length > 0
+}
+
+function getSourceName(session: InterviewSession, resumeNameById: Map<string, string>) {
+  if (isKnowledgeSession(session)) return session.source_title || '知识库'
+  return (session.resume_id && resumeNameById.get(session.resume_id)) || '未知简历'
 }
 
 function formatDate(value: string): string {

@@ -1,25 +1,39 @@
 from datetime import datetime
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 InterviewDifficulty = Literal["简单", "中等", "困难"]
 InterviewStatus = Literal["created", "questioning", "answering", "finished", "failed"]
 
 
 class InterviewCreate(BaseModel):
-    resume_id: str
+    """Questions come from either an analyzed resume or one or more knowledge bases."""
+
+    resume_id: Optional[str] = None
+    knowledge_base_ids: list[str] = Field(default_factory=list, max_length=20)
     target_role: str = Field(default="Python 后端开发", min_length=1, max_length=120)
     difficulty: InterviewDifficulty = "中等"
-    question_count: int = Field(default=3, ge=1, le=5)
+    # Main questions; each one is followed by follow_up_count pre-generated follow-ups.
+    question_count: int = Field(default=3, ge=1, le=20)
+    follow_up_count: int = Field(default=0, ge=0, le=3)
+
+    @model_validator(mode="after")
+    def require_single_source(self) -> "InterviewCreate":
+        if bool(self.resume_id) == bool(self.knowledge_base_ids):
+            raise ValueError("请选择一份简历，或至少一个知识库作为面试来源")
+        return self
 
 
 class InterviewSessionOut(BaseModel):
     id: str
-    resume_id: str
+    resume_id: Optional[str] = None
+    knowledge_base_ids: list[str] = Field(default_factory=list)
+    source_title: Optional[str] = None
     target_role: str
     difficulty: str
     question_count: int
+    follow_up_count: int = 0
     status: str
     current_question_index: int
     overall_score: Optional[int] = None
@@ -30,6 +44,8 @@ class InterviewSessionOut(BaseModel):
 
 class InterviewQuestionCreate(BaseModel):
     question: str = Field(min_length=1)
+    # Follow-ups are linked to the closest preceding main question in the same batch.
+    is_follow_up: bool = False
     category: str = "resume"
     difficulty: str = "中等"
     reference_points_json: Optional[Any] = None
@@ -39,6 +55,8 @@ class InterviewQuestionCreate(BaseModel):
 class InterviewQuestionOut(BaseModel):
     id: str
     session_id: str
+    parent_question_id: Optional[str] = None
+    is_follow_up: bool = False
     question: str
     category: str
     difficulty: str
@@ -73,6 +91,7 @@ class InterviewDetailOut(InterviewSessionOut):
 
 class InterviewQuestionReviewOut(BaseModel):
     question_id: str
+    is_follow_up: bool = False
     question: str
     answer_text: str
     category: str

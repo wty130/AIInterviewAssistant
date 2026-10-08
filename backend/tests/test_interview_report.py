@@ -1,5 +1,6 @@
 import unittest
 from io import BytesIO
+from unittest import mock
 
 from fastapi.testclient import TestClient
 from pypdf import PdfReader
@@ -115,6 +116,18 @@ class InterviewReportExportTest(unittest.TestCase):
 
         app.dependency_overrides[get_db] = override_get_db
         self.client = TestClient(app)
+
+        # Report generation summarizes with the AI model; keep these tests offline and deterministic.
+        summary_patch = mock.patch(
+            "app.modules.interview.service.chat_json",
+            return_value={
+                "strengths": ["优化路径清楚"],
+                "weaknesses": ["压测方法不够具体"],
+                "practiceTopics": ["验证方法"],
+            },
+        )
+        summary_patch.start()
+        self.addCleanup(summary_patch.stop)
 
     def tearDown(self):
         app.dependency_overrides.clear()

@@ -110,6 +110,7 @@ export function LibraryPage({ onInterviewCreated }: LibraryPageProps) {
     targetRole: string
     difficulty: '简单' | '中等' | '困难'
     questionCount: number
+    followUpCount: number
   }) {
     if (!interviewResume) return
 
@@ -122,6 +123,7 @@ export function LibraryPage({ onInterviewCreated }: LibraryPageProps) {
         target_role: values.targetRole,
         difficulty: values.difficulty,
         question_count: values.questionCount,
+        follow_up_count: values.followUpCount,
       })
       setInterviewResume(null)
       onInterviewCreated?.(session.id)
@@ -176,7 +178,7 @@ export function LibraryPage({ onInterviewCreated }: LibraryPageProps) {
       />
 
       <InterviewSetupDialog
-        resume={interviewResume}
+        source={interviewResume ? { label: '简历', name: interviewResume.name } : null}
         open={Boolean(interviewResume)}
         isSubmitting={isCreatingInterview}
         onClose={() => {

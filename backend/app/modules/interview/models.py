@@ -15,10 +15,16 @@ class InterviewSession(Base):
     __tablename__ = "interview_sessions"
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    resume_id = Column(String(36), ForeignKey("resumes.id", ondelete="CASCADE"), nullable=False)
+    # A session is sourced from either a resume or a set of knowledge bases.
+    resume_id = Column(String(36), ForeignKey("resumes.id", ondelete="CASCADE"), nullable=True)
+    knowledge_base_ids = Column(JSON, nullable=True)
+    # Snapshot of the source names at creation, so records stay readable after a knowledge base is deleted.
+    source_title = Column(String(255), nullable=True)
     target_role = Column(String(120), nullable=False)
     difficulty = Column(String(50), nullable=False)
+    # Number of main questions; each is followed by follow_up_count follow-up questions.
     question_count = Column(Integer, nullable=False, default=3)
+    follow_up_count = Column(Integer, nullable=False, default=0)
     status = Column(String(50), nullable=False, default="created")
     current_question_index = Column(Integer, nullable=False, default=0)
     overall_score = Column(Integer, nullable=True)
@@ -51,6 +57,8 @@ class InterviewQuestion(Base):
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     session_id = Column(String(36), ForeignKey("interview_sessions.id", ondelete="CASCADE"), nullable=False)
+    # Set on follow-up questions: the main question they dig into.
+    parent_question_id = Column(String(36), ForeignKey("interview_questions.id", ondelete="CASCADE"), nullable=True)
     question = Column(Text, nullable=False)
     category = Column(String(80), nullable=False, default="resume")
     difficulty = Column(String(50), nullable=False)

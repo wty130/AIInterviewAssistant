@@ -4,24 +4,16 @@ from typing import Any, Optional
 from pydantic import BaseModel, Field
 
 
-class KnowledgeBaseCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
-    description: Optional[str] = Field(default=None, max_length=1000)
+class KnowledgeBaseUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=255)
+    # Empty string clears the category (moves the knowledge base to "uncategorized").
+    category: Optional[str] = Field(default=None, max_length=100)
 
 
 class KnowledgeBaseOut(BaseModel):
     id: str
     name: str
-    description: Optional[str] = None
-    document_count: int = 0
-    chunk_count: int = 0
-    created_at: datetime
-    updated_at: datetime
-
-
-class KnowledgeDocumentOut(BaseModel):
-    id: str
-    knowledge_base_id: str
+    category: Optional[str] = None
     file_name: str
     file_path: str
     file_size: int
@@ -32,8 +24,15 @@ class KnowledgeDocumentOut(BaseModel):
     embedding_dimension: Optional[int] = None
     last_embedded_at: Optional[datetime] = None
     chunk_count: int = 0
+    question_count: int = 0
     created_at: datetime
     updated_at: datetime
+
+
+class KnowledgeBaseUploadOut(BaseModel):
+    knowledge_base: KnowledgeBaseOut
+    # True when the same file content was already uploaded; the existing knowledge base is returned.
+    duplicate: bool = False
 
 
 class DocumentChunkOut(BaseModel):
@@ -46,11 +45,10 @@ class DocumentChunkOut(BaseModel):
 
 
 class RagChatCreate(BaseModel):
-    knowledge_base_id: str
+    knowledge_base_ids: list[str] = Field(min_length=1)
     conversation_id: Optional[str] = None
     question: str = Field(min_length=1, max_length=1000)
     top_k: int = Field(default=4, ge=1, le=8)
-    document_ids: list[str] = Field(default_factory=list)
 
 
 class RagSourceOut(BaseModel):
@@ -80,7 +78,7 @@ class RagAnswerJson(BaseModel):
 
 class RagChatOut(BaseModel):
     conversation_id: str
-    knowledge_base_id: str
+    knowledge_base_ids: list[str]
     question: str
     answer: str
     answer_json: Optional[RagAnswerJson] = None

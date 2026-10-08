@@ -15,6 +15,11 @@ function App() {
   const [activeInterviewId, setActiveInterviewId] = useState<string | null>(null)
   const currentPage = pageMeta[activeView]
 
+  function openInterview(sessionId: string) {
+    setActiveInterviewId(sessionId)
+    setActiveView('interviews')
+  }
+
   function renderContent() {
     if (activeView === 'upload') {
       return <UploadResumePage onUploaded={() => setActiveView('library')} />
@@ -23,10 +28,7 @@ function App() {
     if (activeView === 'library') {
       return (
         <LibraryPage
-          onInterviewCreated={(sessionId) => {
-            setActiveInterviewId(sessionId)
-            setActiveView('interviews')
-          }}
+          onInterviewCreated={openInterview}
         />
       )
     }
@@ -36,6 +38,7 @@ function App() {
         <InterviewPage
           sessionId={activeInterviewId}
           onBackToLibrary={() => setActiveView('library')}
+          onBackToKnowledge={() => setActiveView('knowledge')}
           onBackToRecords={() => setActiveInterviewId(null)}
           onSessionSelected={setActiveInterviewId}
         />
@@ -43,11 +46,11 @@ function App() {
     }
 
     if (activeView === 'knowledge') {
-      return <KnowledgePage onOpenAssistant={() => setActiveView('assistant')} />
+      return <KnowledgePage onOpenAssistant={() => setActiveView('assistant')} onInterviewCreated={openInterview} />
     }
 
     if (activeView === 'assistant') {
-      return <AssistantPage onOpenKnowledge={() => setActiveView('knowledge')} />
+      return <AssistantPage onOpenKnowledge={() => setActiveView('knowledge')} onInterviewCreated={openInterview} />
     }
 
     return (

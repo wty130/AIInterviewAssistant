@@ -13,10 +13,9 @@ class VectorStoreClient(Protocol):
 
     def search(
         self,
-        knowledge_base_id: str,
         query_vectors: list[list[float]],
         top_k: int,
-        document_ids: list[str] | None = None,
+        document_ids: list[str],
     ) -> list[tuple[str, float]]:
         ...
 
@@ -44,19 +43,16 @@ class LanceDBVectorStore:
 
     def search(
         self,
-        knowledge_base_id: str,
         query_vectors: list[list[float]],
         top_k: int,
-        document_ids: list[str] | None = None,
+        document_ids: list[str],
     ) -> list[tuple[str, float]]:
         table = self._open_existing_table()
-        if table is None or not query_vectors:
+        if table is None or not query_vectors or not document_ids:
             return []
 
-        where = f"knowledge_base_id = {_sql_quote(knowledge_base_id)}"
-        if document_ids:
-            quoted_ids = ",".join(_sql_quote(document_id) for document_id in document_ids)
-            where += f" AND document_id IN ({quoted_ids})"
+        quoted_ids = ",".join(_sql_quote(document_id) for document_id in document_ids)
+        where = f"document_id IN ({quoted_ids})"
 
         combined: dict[str, float] = {}
         for query_vector in query_vectors:
@@ -108,7 +104,8 @@ def _clean_record(record: dict) -> dict:
     return {
         "chunk_id": str(record["chunk_id"]),
         "document_id": str(record["document_id"]),
-        "knowledge_base_id": str(record["knowledge_base_id"]),
+        # Legacy column kept so existing LanceDB tables keep their schema; a document is its own knowledge base.
+        "knowledge_base_id": str(record["document_id"]),
         "chunk_index": int(record["chunk_index"]),
         "text": str(record.get("text") or ""),
         "vector": [float(value) for value in record["vector"]],

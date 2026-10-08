@@ -129,7 +129,7 @@
 .knowledge-table-head,
 .knowledge-table-row {
   display: grid;
-  grid-template-columns: minmax(320px, 2.3fr) minmax(120px, 0.7fr) 110px 190px 80px 160px 150px;
+  grid-template-columns: minmax(320px, 2.3fr) minmax(120px, 0.7fr) 110px 190px 80px 160px 200px;
   align-items: center;
   gap: 18px;
 }
@@ -193,12 +193,49 @@
 
 .knowledge-category-pill {
   width: fit-content;
+  max-width: 100%;
+  overflow: hidden;
   padding: 5px 9px;
+  border: 0;
   border-radius: 6px;
   color: #64758b;
   background: #f2f5fa;
+  font: inherit;
   font-size: 14px;
   font-weight: 850;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 160ms ease, color 160ms ease;
+}
+
+.knowledge-category-pill:hover {
+  color: #5d55ff;
+  background: #eaf0ff;
+}
+
+.knowledge-category-pill.is-empty {
+  color: #a3b1c2;
+  background: transparent;
+  outline: 1px dashed #d5deea;
+}
+
+.knowledge-form {
+  display: grid;
+  gap: 16px;
+  padding-top: 8px;
+}
+
+.knowledge-form .MuiButton-root {
+  justify-self: start;
+}
+
+.knowledge-form-hint {
+  margin-top: -8px;
+  color: #8a9ab0;
+  font-size: 13px;
+  font-weight: 700;
+  word-break: break-all;
 }
 
 .knowledge-status-stack {
@@ -240,8 +277,8 @@
 .knowledge-row-actions {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
+  justify-content: flex-start;
+  gap: 4px;
 }
 
 .knowledge-empty {
@@ -949,6 +986,59 @@
   width: 18px;
   height: 18px;
   color: #6257ff;
+}
+
+.assistant-base-group {
+  display: grid;
+  gap: 8px;
+}
+
+.assistant-base-group + .assistant-base-group {
+  margin-top: 6px;
+}
+
+.assistant-document-picker .assistant-base-group-head {
+  display: flex;
+  align-items: center;
+  height: auto;
+  min-height: 0;
+  max-height: none;
+  gap: 8px;
+  padding: 4px 2px;
+  border: 0;
+  background: transparent;
+  color: #64758b;
+}
+
+.assistant-base-group-head strong {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 900;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assistant-document-picker .assistant-base-group-head span {
+  margin: 0 0 0 auto;
+  color: #9aacbf;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.assistant-selection-count {
+  color: #8a9ab0;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.assistant-selection-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.assistant-selection-actions .MuiButton-outlined {
+  flex: 1;
 }
 
 @keyframes assistantTypingDot {

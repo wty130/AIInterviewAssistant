@@ -1,5 +1,7 @@
 import re
 import json
+import hashlib
+import threading
 import time
 import logging
 from dataclasses import dataclass
@@ -14,12 +16,12 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.modules.ai.prompts import RAG_ANSWER_SYSTEM_PROMPT, RAG_ANSWER_USER_PROMPT
-from app.modules.knowledge.models import DocumentChunk, KnowledgeBase, KnowledgeDocument, RagConversation, RagMessage
+from app.modules.knowledge.models import DocumentChunk, KnowledgeBase, RagConversation, RagMessage
 from app.modules.knowledge.schemas import (
     DocumentChunkOut,
-    KnowledgeBaseCreate,
     KnowledgeBaseOut,
-    KnowledgeDocumentOut,
+    KnowledgeBaseUpdate,
+    KnowledgeBaseUploadOut,
     RagAnswerJson,
     RagAnswerSection,
     RagChatCreate,
@@ -37,12 +39,16 @@ CHUNK_OVERLAP = 120
 RRF_K = 60
 STREAM_TOKEN_CHARS = 28
 STREAM_TOKEN_DELAY_SECONDS = 0.02
+STATUS_PARSING = "parsing"
 EMBEDDING_STATUS_PENDING = "pending"
 EMBEDDING_STATUS_RUNNING = "running"
 EMBEDDING_STATUS_SUCCEEDED = "succeeded"
 EMBEDDING_STATUS_FAILED = "failed"
+MAX_CATEGORY_LENGTH = 100
+MAX_NAME_LENGTH = 255
 
 logger = logging.getLogger(__name__)
+_processing_lock = threading.Lock()
 
 EmbeddingClient = Callable[[list[str]], list[list[float]]]
 QueryRewriteClient = Callable[[str], list[str]]
@@ -50,40 +56,34 @@ ChunkExpansionClient = Callable[[str], list[str]]
 
 
 @dataclass(frozen=True)
-class KnowledgeDocumentDownload:
+class KnowledgeBaseDownload:
     file_name: str
     file_path: Path
 
 
-def create_knowledge_base(db: Session, payload: KnowledgeBaseCreate) -> KnowledgeBaseOut:
-    now = datetime.now(timezone.utc)
-    knowledge_base = KnowledgeBase(
-        id=str(uuid4()),
-        name=payload.name.strip(),
-        description=(payload.description or "").strip() or None,
-        created_at=now,
-        updated_at=now,
-    )
-    db.add(knowledge_base)
-    db.commit()
-    db.refresh(knowledge_base)
-    return _knowledge_base_to_out(knowledge_base)
-
-
 def list_knowledge_bases(db: Session) -> list[KnowledgeBaseOut]:
-    bases = db.query(KnowledgeBase).order_by(KnowledgeBase.created_at.desc()).all()
-    return [_knowledge_base_to_out(base) for base in bases]
+    knowledge_bases = db.query(KnowledgeBase).order_by(KnowledgeBase.created_at.desc()).all()
+    return [_knowledge_base_to_out(knowledge_base) for knowledge_base in knowledge_bases]
 
 
-async def upload_knowledge_document(
+def list_knowledge_base_categories(db: Session) -> list[str]:
+    rows = (
+        db.query(KnowledgeBase.category)
+        .filter(KnowledgeBase.category.isnot(None))
+        .distinct()
+        .order_by(KnowledgeBase.category.asc())
+        .all()
+    )
+    return [row[0] for row in rows]
+
+
+async def upload_knowledge_base(
     db: Session,
-    knowledge_base_id: str,
     file: UploadFile,
-    embed_texts: EmbeddingClient | None = None,
-    expand_chunk_queries: ChunkExpansionClient | None = None,
-    vector_store: VectorStoreClient | None = None,
-) -> KnowledgeDocumentOut:
-    knowledge_base = _get_knowledge_base_or_404(db, knowledge_base_id)
+    name: str | None = None,
+    category: str | None = None,
+) -> KnowledgeBaseUploadOut:
+    """Store the file and create the knowledge base; parsing and embedding run later in the background."""
     original_name = Path(file.filename or "").name
     extension = Path(original_name).suffix.lower()
 
@@ -102,148 +102,162 @@ async def upload_knowledge_document(
             detail=f"File size must not exceed {settings.max_upload_size_mb}MB",
         )
 
-    document_id = str(uuid4())
+    file_hash = hashlib.sha256(content).hexdigest()
+    existing = db.query(KnowledgeBase).filter(KnowledgeBase.file_hash == file_hash).first()
+    if existing:
+        return KnowledgeBaseUploadOut(knowledge_base=_knowledge_base_to_out(existing), duplicate=True)
+
+    knowledge_base_id = str(uuid4())
     safe_name = _safe_file_name(original_name)
-    stored_name = f"{document_id}-{safe_name}"
-    storage_dir = settings.knowledge_storage_dir / knowledge_base.id
+    storage_dir = settings.knowledge_storage_dir
     storage_dir.mkdir(parents=True, exist_ok=True)
-    file_path = storage_dir / stored_name
+    file_path = storage_dir / f"{knowledge_base_id}-{safe_name}"
     file_path.write_bytes(content)
 
     relative_path = str(file_path.relative_to(settings.project_root))
     now = datetime.now(timezone.utc)
-    document = KnowledgeDocument(
-        id=document_id,
-        knowledge_base_id=knowledge_base.id,
+    knowledge_base = KnowledgeBase(
+        id=knowledge_base_id,
+        name=_normalize_name(name) or _default_name(original_name),
+        category=_normalize_category(category),
         file_name=original_name,
         file_path=relative_path,
         file_size=len(content),
-        status="parsing",
+        file_hash=file_hash,
+        status=STATUS_PARSING,
         embedding_status=EMBEDDING_STATUS_PENDING,
         embedding_retry_count=0,
+        question_count=0,
         created_at=now,
         updated_at=now,
     )
-    db.add(document)
+    db.add(knowledge_base)
     db.commit()
-    db.refresh(document)
-
-    try:
-        text = parse_knowledge_file(file_path, extension)
-
-        # 使用新的递归切分 + 上下文前置流水线
-        # chunk_records_raw: List[dict]，每个元素含 raw_text / embedding_text / metadata
-        processor = DocumentProcessor(chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP)
-        chunk_records_raw = processor.process(text, source=original_name)
-
-        document.content_text = text
-        document.status = "parsed"
-        document.embedding_status = EMBEDDING_STATUS_RUNNING
-        document.embedding_error = None
-        document.updated_at = datetime.now(timezone.utc)
-        db.query(DocumentChunk).filter(DocumentChunk.document_id == document.id).delete()
-
-        # 用 embedding_text（含上下文前缀）做向量化，提升召回质量
-        chunk_metadata = [
-            _build_chunk_metadata(document.file_name, rec, expand_chunk_queries)
-            for rec in chunk_records_raw
-        ]
-        # searchText 优先使用 embedding_text（含上下文前缀），其次才是纯 raw_text
-        search_texts = [metadata["searchText"] for metadata in chunk_metadata]
-        chunk_embeddings, embedding_error = _embed_search_texts(search_texts, embed_texts)
-
-        chunk_records: list[DocumentChunk] = []
-        for index, rec in enumerate(chunk_records_raw):
-            chunk_record = DocumentChunk(
-                id=str(uuid4()),
-                document_id=document.id,
-                chunk_index=index,
-                # content 存储原始切片文本（不含前缀），便于前端展示
-                content=rec["raw_text"],
-                embedding=chunk_embeddings[index] if index < len(chunk_embeddings) else None,
-                metadata_json=chunk_metadata[index],
-            )
-            chunk_records.append(chunk_record)
-            db.add(chunk_record)
-        db.flush()
-        _write_pgvector_embeddings(db, chunk_records, chunk_embeddings)
-        _write_vector_store_embeddings(vector_store, knowledge_base.id, document, chunk_records, chunk_embeddings)
-        _apply_embedding_result(document, chunk_embeddings, embedding_error, embed_texts is not None)
-        db.commit()
-    except Exception as exc:
-        document.status = "failed"
-        document.embedding_status = EMBEDDING_STATUS_FAILED
-        document.embedding_error = str(exc)
-        document.updated_at = datetime.now(timezone.utc)
-        db.commit()
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Failed to parse document: {exc}",
-        ) from exc
-
-    db.refresh(document)
-    return _document_to_out(document)
+    db.refresh(knowledge_base)
+    return KnowledgeBaseUploadOut(knowledge_base=_knowledge_base_to_out(knowledge_base), duplicate=False)
 
 
-def list_knowledge_base_documents(db: Session, knowledge_base_id: str) -> list[KnowledgeDocumentOut]:
-    _get_knowledge_base_or_404(db, knowledge_base_id)
-    documents = (
-        db.query(KnowledgeDocument)
-        .filter(KnowledgeDocument.knowledge_base_id == knowledge_base_id)
-        .order_by(KnowledgeDocument.created_at.desc())
-        .all()
-    )
-    return [_document_to_out(document) for document in documents]
+def update_knowledge_base(db: Session, knowledge_base_id: str, payload: KnowledgeBaseUpdate) -> KnowledgeBaseOut:
+    knowledge_base = _get_knowledge_base_or_404(db, knowledge_base_id)
+    if "name" in payload.model_fields_set and payload.name is not None:
+        name = _normalize_name(payload.name)
+        if not name:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Knowledge base name must not be empty")
+        knowledge_base.name = name
+    if "category" in payload.model_fields_set:
+        knowledge_base.category = _normalize_category(payload.category)
+    knowledge_base.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(knowledge_base)
+    return _knowledge_base_to_out(knowledge_base)
 
 
-def get_knowledge_document_download(db: Session, document_id: str) -> KnowledgeDocumentDownload:
-    document = _get_knowledge_document_or_404(db, document_id)
-    return KnowledgeDocumentDownload(
-        file_name=document.file_name,
-        file_path=_resolve_document_file_path(document, require_exists=True),
+def get_knowledge_base_download(db: Session, knowledge_base_id: str) -> KnowledgeBaseDownload:
+    knowledge_base = _get_knowledge_base_or_404(db, knowledge_base_id)
+    return KnowledgeBaseDownload(
+        file_name=knowledge_base.file_name,
+        file_path=_resolve_knowledge_base_file_path(knowledge_base, require_exists=True),
     )
 
 
-def delete_knowledge_document(db: Session, document_id: str, vector_store: VectorStoreClient | None = None) -> None:
-    document = _get_knowledge_document_or_404(db, document_id)
-    stored_path = _resolve_document_file_path(document, require_exists=False)
+def delete_knowledge_base(db: Session, knowledge_base_id: str, vector_store: VectorStoreClient | None = None) -> None:
+    knowledge_base = _get_knowledge_base_or_404(db, knowledge_base_id)
+    stored_path = _resolve_knowledge_base_file_path(knowledge_base, require_exists=False)
     if stored_path.exists() and stored_path.is_file():
         stored_path.unlink()
     if vector_store:
-        vector_store.delete_document(document.id)
+        vector_store.delete_document(knowledge_base.id)
 
-    db.delete(document)
+    db.delete(knowledge_base)
     db.commit()
 
 
-def reindex_knowledge_document(
+def reindex_knowledge_base(db: Session, knowledge_base_id: str) -> KnowledgeBaseOut:
+    """Mark the knowledge base for reprocessing; the caller schedules the background job."""
+    knowledge_base = _get_knowledge_base_or_404(db, knowledge_base_id)
+    if _is_processing(knowledge_base):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="知识库正在处理中，请稍后再试")
+    knowledge_base.embedding_retry_count = (knowledge_base.embedding_retry_count or 0) + 1
+    knowledge_base.status = STATUS_PARSING
+    knowledge_base.embedding_status = EMBEDDING_STATUS_PENDING
+    knowledge_base.embedding_error = None
+    knowledge_base.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(knowledge_base)
+    return _knowledge_base_to_out(knowledge_base)
+
+
+def process_knowledge_base(
     db: Session,
-    document_id: str,
+    knowledge_base_id: str,
     embed_texts: EmbeddingClient | None = None,
     expand_chunk_queries: ChunkExpansionClient | None = None,
     vector_store: VectorStoreClient | None = None,
-) -> KnowledgeDocumentOut:
-    document = _get_knowledge_document_or_404(db, document_id)
-    document.embedding_retry_count = (document.embedding_retry_count or 0) + 1
-    _rebuild_knowledge_document_from_file(
-        db,
-        document,
-        embed_texts=embed_texts,
-        expand_chunk_queries=expand_chunk_queries,
-        vector_store=vector_store,
+) -> KnowledgeBaseOut | None:
+    """Parse, chunk and embed the stored file. Failures are recorded on the knowledge base, not raised."""
+    knowledge_base = db.query(KnowledgeBase).filter(KnowledgeBase.id == knowledge_base_id).first()
+    if knowledge_base is None:
+        # Deleted before the background job got to it.
+        return None
+    try:
+        _rebuild_knowledge_base_from_file(
+            db,
+            knowledge_base,
+            embed_texts=embed_texts,
+            expand_chunk_queries=expand_chunk_queries,
+            vector_store=vector_store,
+        )
+    except HTTPException as exc:
+        logger.warning("Knowledge base %s processing failed: %s", knowledge_base_id, exc.detail)
+    db.refresh(knowledge_base)
+    return _knowledge_base_to_out(knowledge_base)
+
+
+def run_knowledge_base_processing(
+    knowledge_base_id: str,
+    embed_texts: EmbeddingClient | None = None,
+    expand_chunk_queries: ChunkExpansionClient | None = None,
+    vector_store: VectorStoreClient | None = None,
+) -> None:
+    """Background entry point: uses its own session and processes one knowledge base at a time."""
+    from app.core.database import SessionLocal
+
+    # One job at a time keeps embedding memory bounded and avoids two jobs rebuilding the same chunks.
+    with _processing_lock:
+        db = SessionLocal()
+        try:
+            process_knowledge_base(
+                db,
+                knowledge_base_id,
+                embed_texts=embed_texts,
+                expand_chunk_queries=expand_chunk_queries,
+                vector_store=vector_store,
+            )
+        except Exception:
+            logger.exception("Unexpected error while processing knowledge base %s", knowledge_base_id)
+        finally:
+            db.close()
+
+
+def list_unfinished_knowledge_base_ids(db: Session) -> list[str]:
+    """Knowledge bases whose processing was interrupted (e.g. by a server restart)."""
+    rows = (
+        db.query(KnowledgeBase.id)
+        .filter(
+            (KnowledgeBase.status == STATUS_PARSING)
+            | (KnowledgeBase.embedding_status == EMBEDDING_STATUS_RUNNING)
+        )
+        .order_by(KnowledgeBase.created_at.asc())
+        .all()
     )
-    db.refresh(document)
-    return _document_to_out(document)
+    return [row[0] for row in rows]
 
 
-def list_document_chunks(db: Session, document_id: str) -> list[DocumentChunkOut]:
-    document = db.query(KnowledgeDocument).filter(KnowledgeDocument.id == document_id).first()
-    if not document:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Knowledge document not found")
-
+def list_knowledge_base_chunks(db: Session, knowledge_base_id: str) -> list[DocumentChunkOut]:
+    _get_knowledge_base_or_404(db, knowledge_base_id)
     chunks = (
         db.query(DocumentChunk)
-        .filter(DocumentChunk.document_id == document_id)
+        .filter(DocumentChunk.document_id == knowledge_base_id)
         .order_by(DocumentChunk.chunk_index.asc())
         .all()
     )
@@ -268,15 +282,13 @@ def chat_with_knowledge_base(
     rewrite_queries: QueryRewriteClient | None = None,
     vector_store: VectorStoreClient | None = None,
 ) -> RagChatOut:
-    knowledge_base = _get_knowledge_base_or_404(db, payload.knowledge_base_id)
-    _validate_document_ids_for_knowledge_base(db, knowledge_base.id, payload.document_ids)
-    conversation = _get_or_create_rag_conversation(db, payload)
+    knowledge_base_ids = _validate_knowledge_base_ids(db, payload.knowledge_base_ids)
+    conversation = _get_or_create_rag_conversation(db, payload, knowledge_base_ids)
     matches = _search_chunks(
         db,
-        payload.knowledge_base_id,
+        knowledge_base_ids,
         payload.question,
         payload.top_k,
-        payload.document_ids,
         embed_texts=embed_texts,
         rewrite_queries=rewrite_queries,
         vector_store=vector_store,
@@ -287,7 +299,7 @@ def chat_with_knowledge_base(
         answer = _answer_json_to_markdown(answer_json)
         result = RagChatOut(
             conversation_id=conversation.id,
-            knowledge_base_id=payload.knowledge_base_id,
+            knowledge_base_ids=knowledge_base_ids,
             question=payload.question,
             answer=answer,
             answer_json=answer_json,
@@ -297,10 +309,10 @@ def chat_with_knowledge_base(
             error_type=None,
             sources=[],
         )
-        _persist_rag_exchange(db, conversation, payload.question, result.answer, result.sources)
+        _persist_rag_exchange(db, conversation, knowledge_base_ids, payload.question, result.answer, result.sources)
         return result
 
-    sources = _build_rag_sources(matches, payload.question, knowledge_base.name)
+    sources = _build_rag_sources(matches, payload.question)
     degraded = False
     answer_source = "local_fallback"
     error_type = None
@@ -327,7 +339,7 @@ def chat_with_knowledge_base(
 
     result = RagChatOut(
         conversation_id=conversation.id,
-        knowledge_base_id=payload.knowledge_base_id,
+        knowledge_base_ids=knowledge_base_ids,
         question=payload.question,
         answer=answer_lines,
         answer_json=answer_json,
@@ -337,7 +349,7 @@ def chat_with_knowledge_base(
         error_type=error_type,
         sources=sources,
     )
-    _persist_rag_exchange(db, conversation, payload.question, result.answer, result.sources)
+    _persist_rag_exchange(db, conversation, knowledge_base_ids, payload.question, result.answer, result.sources)
     return result
 
 
@@ -349,15 +361,13 @@ def stream_chat_with_knowledge_base(
     rewrite_queries: QueryRewriteClient | None = None,
     vector_store: VectorStoreClient | None = None,
 ):
-    knowledge_base = _get_knowledge_base_or_404(db, payload.knowledge_base_id)
-    _validate_document_ids_for_knowledge_base(db, knowledge_base.id, payload.document_ids)
-    conversation = _get_or_create_rag_conversation(db, payload)
+    knowledge_base_ids = _validate_knowledge_base_ids(db, payload.knowledge_base_ids)
+    conversation = _get_or_create_rag_conversation(db, payload, knowledge_base_ids)
     matches = _search_chunks(
         db,
-        payload.knowledge_base_id,
+        knowledge_base_ids,
         payload.question,
         payload.top_k,
-        payload.document_ids,
         embed_texts=embed_texts,
         rewrite_queries=rewrite_queries,
         vector_store=vector_store,
@@ -368,7 +378,7 @@ def stream_chat_with_knowledge_base(
         answer = _answer_json_to_markdown(answer_json)
         result = RagChatOut(
             conversation_id=conversation.id,
-            knowledge_base_id=payload.knowledge_base_id,
+            knowledge_base_ids=knowledge_base_ids,
             question=payload.question,
             answer=answer,
             answer_json=answer_json,
@@ -378,7 +388,7 @@ def stream_chat_with_knowledge_base(
             error_type=None,
             sources=[],
         )
-        _persist_rag_exchange(db, conversation, payload.question, result.answer, result.sources)
+        _persist_rag_exchange(db, conversation, knowledge_base_ids, payload.question, result.answer, result.sources)
         yield _sse_event(
             "meta",
             {
@@ -394,7 +404,7 @@ def stream_chat_with_knowledge_base(
         yield _sse_event("done", result.model_dump(mode="json"))
         return
 
-    sources = _build_rag_sources(matches, payload.question, knowledge_base.name)
+    sources = _build_rag_sources(matches, payload.question)
 
     yield _sse_event(
         "meta",
@@ -457,7 +467,7 @@ def stream_chat_with_knowledge_base(
         answer_json = _answer_markdown_to_json(payload.question, answer)
     result = RagChatOut(
         conversation_id=conversation.id,
-        knowledge_base_id=payload.knowledge_base_id,
+        knowledge_base_ids=knowledge_base_ids,
         question=payload.question,
         answer=answer,
         answer_json=answer_json,
@@ -467,7 +477,7 @@ def stream_chat_with_knowledge_base(
         error_type=error_type,
         sources=sources,
     )
-    _persist_rag_exchange(db, conversation, payload.question, result.answer, result.sources)
+    _persist_rag_exchange(db, conversation, knowledge_base_ids, payload.question, result.answer, result.sources)
     yield _sse_event("done", result.model_dump(mode="json"))
 
 
@@ -485,32 +495,34 @@ def list_rag_conversation_messages(db: Session, conversation_id: str) -> list[Ra
     return [_message_to_out(message) for message in messages]
 
 
-def _rebuild_knowledge_document_from_file(
+def _rebuild_knowledge_base_from_file(
     db: Session,
-    document: KnowledgeDocument,
+    knowledge_base: KnowledgeBase,
     embed_texts: EmbeddingClient | None,
     expand_chunk_queries: ChunkExpansionClient | None,
     vector_store: VectorStoreClient | None,
 ) -> None:
-    file_path = _resolve_document_file_path(document, require_exists=True)
-    extension = Path(document.file_name).suffix.lower()
+    extension = Path(knowledge_base.file_name).suffix.lower()
 
     try:
+        file_path = _resolve_knowledge_base_file_path(knowledge_base, require_exists=True)
         text = parse_knowledge_file(file_path, extension)
         processor = DocumentProcessor(chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP)
-        chunk_records_raw = processor.process(text, source=document.file_name)
+        chunk_records_raw = processor.process(text, source=knowledge_base.file_name)
 
-        document.content_text = text
-        document.status = "parsed"
-        document.embedding_status = EMBEDDING_STATUS_RUNNING
-        document.embedding_error = None
-        document.updated_at = datetime.now(timezone.utc)
-        db.query(DocumentChunk).filter(DocumentChunk.document_id == document.id).delete()
+        knowledge_base.content_text = text
+        knowledge_base.status = "parsed"
+        knowledge_base.embedding_status = EMBEDDING_STATUS_RUNNING
+        knowledge_base.embedding_error = None
+        knowledge_base.updated_at = datetime.now(timezone.utc)
+        db.query(DocumentChunk).filter(DocumentChunk.document_id == knowledge_base.id).delete()
         if vector_store:
-            vector_store.delete_document(document.id)
+            vector_store.delete_document(knowledge_base.id)
+        # Commit the parsed state so the UI can show "embedding" while vectors are computed.
+        db.commit()
 
         chunk_metadata = [
-            _build_chunk_metadata(document.file_name, rec, expand_chunk_queries)
+            _build_chunk_metadata(knowledge_base.file_name, rec, expand_chunk_queries)
             for rec in chunk_records_raw
         ]
         search_texts = [metadata["searchText"] for metadata in chunk_metadata]
@@ -520,7 +532,7 @@ def _rebuild_knowledge_document_from_file(
         for index, rec in enumerate(chunk_records_raw):
             chunk_record = DocumentChunk(
                 id=str(uuid4()),
-                document_id=document.id,
+                document_id=knowledge_base.id,
                 chunk_index=index,
                 content=rec["raw_text"],
                 embedding=chunk_embeddings[index] if index < len(chunk_embeddings) else None,
@@ -531,18 +543,18 @@ def _rebuild_knowledge_document_from_file(
 
         db.flush()
         _write_pgvector_embeddings(db, chunk_records, chunk_embeddings)
-        _write_vector_store_embeddings(vector_store, document.knowledge_base_id, document, chunk_records, chunk_embeddings)
-        _apply_embedding_result(document, chunk_embeddings, embedding_error, embed_texts is not None)
+        _write_vector_store_embeddings(vector_store, knowledge_base, chunk_records, chunk_embeddings)
+        _apply_embedding_result(knowledge_base, chunk_embeddings, embedding_error, embed_texts is not None)
         db.commit()
     except Exception as exc:
-        document.status = "failed"
-        document.embedding_status = EMBEDDING_STATUS_FAILED
-        document.embedding_error = str(exc)
-        document.updated_at = datetime.now(timezone.utc)
+        knowledge_base.status = "failed"
+        knowledge_base.embedding_status = EMBEDDING_STATUS_FAILED
+        knowledge_base.embedding_error = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
+        knowledge_base.updated_at = datetime.now(timezone.utc)
         db.commit()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Failed to reindex document: {exc}",
+            detail=f"Failed to process document: {exc}",
         ) from exc
 
 
@@ -641,48 +653,37 @@ def _split_oversized_markdown_section(section: str, chunk_size: int) -> list[str
     return split_document_text(section, chunk_size=chunk_size, overlap=CHUNK_OVERLAP)
 
 
-def _validate_document_ids_for_knowledge_base(
-    db: Session,
-    knowledge_base_id: str,
-    document_ids: list[str] | None,
-) -> None:
-    requested_ids = {document_id for document_id in (document_ids or []) if document_id}
+def _validate_knowledge_base_ids(db: Session, knowledge_base_ids: list[str]) -> list[str]:
+    requested_ids = list(dict.fromkeys(knowledge_base_id for knowledge_base_id in knowledge_base_ids if knowledge_base_id))
     if not requested_ids:
-        return
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请至少选择一个知识库")
 
     valid_ids = {
         row[0]
-        for row in (
-            db.query(KnowledgeDocument.id)
-            .filter(
-                KnowledgeDocument.knowledge_base_id == knowledge_base_id,
-                KnowledgeDocument.id.in_(requested_ids),
-            )
-            .all()
-        )
+        for row in db.query(KnowledgeBase.id).filter(KnowledgeBase.id.in_(requested_ids)).all()
     }
-    invalid_ids = sorted(requested_ids - valid_ids)
-    if invalid_ids:
+    missing_ids = [knowledge_base_id for knowledge_base_id in requested_ids if knowledge_base_id not in valid_ids]
+    if missing_ids:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"存在不属于当前知识库的文档 ID: {', '.join(invalid_ids)}",
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"知识库不存在: {', '.join(missing_ids)}",
         )
+    return requested_ids
 
 
 def _build_rag_sources(
-    matches: list[tuple[DocumentChunk, KnowledgeDocument, float]],
+    matches: list[tuple[DocumentChunk, KnowledgeBase, float]],
     question: str,
-    knowledge_base_name: str,
 ) -> list[RagSourceOut]:
     sources: list[RagSourceOut] = []
-    for chunk, document, score in matches:
+    for chunk, knowledge_base, score in matches:
         metadata = chunk.metadata_json if isinstance(chunk.metadata_json, dict) else {}
         sources.append(
             RagSourceOut(
-                knowledge_base_id=document.knowledge_base_id,
-                knowledge_base_name=knowledge_base_name,
-                document_id=document.id,
-                document_name=document.file_name,
+                knowledge_base_id=knowledge_base.id,
+                knowledge_base_name=knowledge_base.name,
+                document_id=knowledge_base.id,
+                document_name=knowledge_base.file_name,
                 chunk_id=chunk.id,
                 chunk_index=chunk.chunk_index,
                 chunk_type=metadata.get("chunkType"),
@@ -696,20 +697,18 @@ def _build_rag_sources(
 
 def _search_chunks(
     db: Session,
-    knowledge_base_id: str,
+    knowledge_base_ids: list[str],
     question: str,
     top_k: int,
-    document_ids: list[str] | None = None,
     embed_texts: EmbeddingClient | None = None,
     rewrite_queries: QueryRewriteClient | None = None,
     vector_store: VectorStoreClient | None = None,
-) -> list[tuple[DocumentChunk, KnowledgeDocument, float]]:
+) -> list[tuple[DocumentChunk, KnowledgeBase, float]]:
     return _hybrid_search_chunks(
         db,
-        knowledge_base_id,
+        knowledge_base_ids,
         question,
         top_k,
-        document_ids,
         embed_texts=embed_texts,
         rewrite_queries=rewrite_queries,
         vector_store=vector_store,
@@ -718,40 +717,36 @@ def _search_chunks(
 
 def _hybrid_search_chunks(
     db: Session,
-    knowledge_base_id: str,
+    knowledge_base_ids: list[str],
     question: str,
     top_k: int,
-    document_ids: list[str] | None = None,
     embed_texts: EmbeddingClient | None = None,
     rewrite_queries: QueryRewriteClient | None = None,
     vector_store: VectorStoreClient | None = None,
-) -> list[tuple[DocumentChunk, KnowledgeDocument, float]]:
+) -> list[tuple[DocumentChunk, KnowledgeBase, float]]:
     queries = _build_search_queries(question, rewrite_queries)
     query = (
-        db.query(DocumentChunk, KnowledgeDocument)
-        .join(KnowledgeDocument, DocumentChunk.document_id == KnowledgeDocument.id)
+        db.query(DocumentChunk, KnowledgeBase)
+        .join(KnowledgeBase, DocumentChunk.document_id == KnowledgeBase.id)
         .filter(
-            KnowledgeDocument.knowledge_base_id == knowledge_base_id,
-            KnowledgeDocument.status == "parsed",
+            KnowledgeBase.id.in_(knowledge_base_ids),
+            KnowledgeBase.status == "parsed",
         )
     )
-    if document_ids:
-        query = query.filter(KnowledgeDocument.id.in_(document_ids))
 
     rows = query.all()
     if not rows:
         return []
 
     lexical_ranked = _rank_chunks_by_keywords(rows, queries)
-    local_vector_ranked = _rank_chunks_by_vector_store(rows, knowledge_base_id, queries, embed_texts, vector_store, document_ids)
+    local_vector_ranked = _rank_chunks_by_vector_store(rows, knowledge_base_ids, queries, embed_texts, vector_store)
     pgvector_ranked = (
         _rank_chunks_by_pgvector(
             db,
             rows,
-            knowledge_base_id,
+            knowledge_base_ids,
             queries,
             embed_texts,
-            document_ids,
         )
         if settings.use_pgvector
         else []
@@ -766,10 +761,10 @@ def _hybrid_search_chunks(
 
 
 def _rank_chunks_by_keywords(
-    rows: list[tuple[DocumentChunk, KnowledgeDocument]],
+    rows: list[tuple[DocumentChunk, KnowledgeBase]],
     queries: list[str],
-) -> list[tuple[DocumentChunk, KnowledgeDocument, float]]:
-    scored: list[tuple[DocumentChunk, KnowledgeDocument, float]] = []
+) -> list[tuple[DocumentChunk, KnowledgeBase, float]]:
+    scored: list[tuple[DocumentChunk, KnowledgeBase, float]] = []
     for chunk, document in rows:
         search_text = _chunk_search_text(chunk).lower()
         best_score = max(
@@ -840,10 +835,10 @@ def _score_chunk_for_query(search_text: str, query_text: str) -> float:
 
 
 def _rank_chunks_by_vector(
-    rows: list[tuple[DocumentChunk, KnowledgeDocument]],
+    rows: list[tuple[DocumentChunk, KnowledgeBase]],
     queries: list[str],
     embed_texts: EmbeddingClient | None,
-) -> list[tuple[DocumentChunk, KnowledgeDocument, float]]:
+) -> list[tuple[DocumentChunk, KnowledgeBase, float]]:
     if not embed_texts:
         return []
 
@@ -856,7 +851,7 @@ def _rank_chunks_by_vector(
     except Exception:
         return []
 
-    scored: list[tuple[DocumentChunk, KnowledgeDocument, float]] = []
+    scored: list[tuple[DocumentChunk, KnowledgeBase, float]] = []
     for chunk, document in embedded_rows:
         chunk_vector = [float(value) for value in chunk.embedding or [] if isinstance(value, (int, float))]
         if not chunk_vector:
@@ -870,29 +865,27 @@ def _rank_chunks_by_vector(
 
 
 def _rank_chunks_by_vector_store(
-    rows: list[tuple[DocumentChunk, KnowledgeDocument]],
-    knowledge_base_id: str,
+    rows: list[tuple[DocumentChunk, KnowledgeBase]],
+    knowledge_base_ids: list[str],
     queries: list[str],
     embed_texts: EmbeddingClient | None,
     vector_store: VectorStoreClient | None,
-    document_ids: list[str] | None,
-) -> list[tuple[DocumentChunk, KnowledgeDocument, float]]:
+) -> list[tuple[DocumentChunk, KnowledgeBase, float]]:
     if not vector_store or not embed_texts:
         return []
 
     try:
         query_vectors = embed_texts(queries)
         matches = vector_store.search(
-            knowledge_base_id=knowledge_base_id,
             query_vectors=query_vectors,
             top_k=20,
-            document_ids=document_ids,
+            document_ids=knowledge_base_ids,
         )
     except Exception:
         return []
 
     row_by_chunk_id = {chunk.id: (chunk, document) for chunk, document in rows}
-    ranked: list[tuple[DocumentChunk, KnowledgeDocument, float]] = []
+    ranked: list[tuple[DocumentChunk, KnowledgeBase, float]] = []
     for chunk_id, score in matches:
         row = row_by_chunk_id.get(chunk_id)
         if row is None:
@@ -908,12 +901,11 @@ def _rank_chunks_by_vector_store(
 
 def _rank_chunks_by_pgvector(
     db: Session,
-    rows: list[tuple[DocumentChunk, KnowledgeDocument]],
-    knowledge_base_id: str,
+    rows: list[tuple[DocumentChunk, KnowledgeBase]],
+    knowledge_base_ids: list[str],
     queries: list[str],
     embed_texts: EmbeddingClient | None,
-    document_ids: list[str] | None,
-) -> list[tuple[DocumentChunk, KnowledgeDocument, float]]:
+) -> list[tuple[DocumentChunk, KnowledgeBase, float]]:
     if db.bind is None or db.bind.dialect.name != "postgresql" or not embed_texts:
         return []
 
@@ -925,7 +917,7 @@ def _rank_chunks_by_pgvector(
         return []
 
     row_by_chunk_id = {chunk.id: (chunk, document) for chunk, document in rows}
-    combined: dict[str, tuple[DocumentChunk, KnowledgeDocument, float]] = {}
+    combined: dict[str, tuple[DocumentChunk, KnowledgeBase, float]] = {}
     for query_vector in query_vectors:
         normalized_vector = _normalize_embedding_vector(query_vector)
         if not normalized_vector:
@@ -934,18 +926,15 @@ def _rank_chunks_by_pgvector(
         sql = """
             SELECT dc.id AS chunk_id, 1 - (dc.embedding_vector <=> CAST(:query_vector AS vector)) AS score
             FROM document_chunks dc
-            JOIN knowledge_documents kd ON kd.id = dc.document_id
-            WHERE kd.knowledge_base_id = :knowledge_base_id
-              AND kd.status = 'parsed'
+            JOIN knowledge_bases kb ON kb.id = dc.document_id
+            WHERE kb.id = ANY(:knowledge_base_ids)
+              AND kb.status = 'parsed'
               AND dc.embedding_vector IS NOT NULL
         """
         params: dict[str, object] = {
             "query_vector": vector_literal,
-            "knowledge_base_id": knowledge_base_id,
+            "knowledge_base_ids": knowledge_base_ids,
         }
-        if document_ids:
-            sql += " AND kd.id = ANY(:document_ids)"
-            params["document_ids"] = document_ids
         sql += " ORDER BY dc.embedding_vector <=> CAST(:query_vector AS vector) LIMIT 20"
 
         try:
@@ -970,9 +959,9 @@ def _rank_chunks_by_pgvector(
 
 
 def _fuse_rankings(
-    rankings: list[list[tuple[DocumentChunk, KnowledgeDocument, float]]],
-) -> list[tuple[DocumentChunk, KnowledgeDocument, float]]:
-    by_chunk_id: dict[str, tuple[DocumentChunk, KnowledgeDocument, float]] = {}
+    rankings: list[list[tuple[DocumentChunk, KnowledgeBase, float]]],
+) -> list[tuple[DocumentChunk, KnowledgeBase, float]]:
+    by_chunk_id: dict[str, tuple[DocumentChunk, KnowledgeBase, float]] = {}
     for ranking in rankings:
         for rank, (chunk, document, raw_score) in enumerate(ranking, start=1):
             _, _, current_score = by_chunk_id.get(chunk.id, (chunk, document, 0.0))
@@ -985,9 +974,9 @@ def _fuse_rankings(
 
 
 def _filter_min_score(
-    ranking: list[tuple[DocumentChunk, KnowledgeDocument, float]],
+    ranking: list[tuple[DocumentChunk, KnowledgeBase, float]],
     min_score: float,
-) -> list[tuple[DocumentChunk, KnowledgeDocument, float]]:
+) -> list[tuple[DocumentChunk, KnowledgeBase, float]]:
     return [item for item in ranking if item[2] >= min_score]
 
 
@@ -1105,7 +1094,7 @@ def _embed_search_texts(
 
 
 def _apply_embedding_result(
-    document: KnowledgeDocument,
+    document: KnowledgeBase,
     embeddings: list[list[float] | None],
     embedding_error: str | None,
     attempted_embedding: bool,
@@ -1155,8 +1144,7 @@ def _write_pgvector_embeddings(
 
 def _write_vector_store_embeddings(
     vector_store: VectorStoreClient | None,
-    knowledge_base_id: str,
-    document: KnowledgeDocument,
+    knowledge_base: KnowledgeBase,
     chunks: list[DocumentChunk],
     embeddings: list[list[float] | None],
 ) -> None:
@@ -1170,8 +1158,7 @@ def _write_vector_store_embeddings(
         records.append(
             {
                 "chunk_id": chunk.id,
-                "document_id": document.id,
-                "knowledge_base_id": knowledge_base_id,
+                "document_id": knowledge_base.id,
                 "chunk_index": chunk.chunk_index,
                 "text": chunk.content,
                 "vector": embedding,
@@ -1438,24 +1425,23 @@ def _can_use_local_ai_fallback() -> bool:
     return settings.ai_local_fallback_enabled and settings.app_env.lower() in {"development", "local", "test"}
 
 
-def _get_or_create_rag_conversation(db: Session, payload: RagChatCreate) -> RagConversation:
+def _get_or_create_rag_conversation(
+    db: Session,
+    payload: RagChatCreate,
+    knowledge_base_ids: list[str],
+) -> RagConversation:
     if payload.conversation_id:
-        conversation = (
-            db.query(RagConversation)
-            .filter(
-                RagConversation.id == payload.conversation_id,
-                RagConversation.knowledge_base_id == payload.knowledge_base_id,
-            )
-            .first()
-        )
+        conversation = db.query(RagConversation).filter(RagConversation.id == payload.conversation_id).first()
         if not conversation:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="RAG conversation not found")
+        # The selection may change between follow-up questions; remember the latest one.
+        conversation.knowledge_base_ids = knowledge_base_ids
         return conversation
 
     now = datetime.now(timezone.utc)
     conversation = RagConversation(
         id=str(uuid4()),
-        knowledge_base_id=payload.knowledge_base_id,
+        knowledge_base_ids=knowledge_base_ids,
         title=payload.question.strip()[:200],
         created_at=now,
         updated_at=now,
@@ -1469,6 +1455,7 @@ def _get_or_create_rag_conversation(db: Session, payload: RagChatCreate) -> RagC
 def _persist_rag_exchange(
     db: Session,
     conversation: RagConversation,
+    knowledge_base_ids: list[str],
     question: str,
     answer: str,
     sources: list[RagSourceOut],
@@ -1494,6 +1481,10 @@ def _persist_rag_exchange(
             created_at=now,
         )
     )
+    db.query(KnowledgeBase).filter(KnowledgeBase.id.in_(knowledge_base_ids)).update(
+        {KnowledgeBase.question_count: KnowledgeBase.question_count + 1},
+        synchronize_session=False,
+    )
     conversation.updated_at = now
     db.commit()
 
@@ -1511,35 +1502,28 @@ def _message_to_out(message: RagMessage) -> RagMessageOut:
 
 
 def _knowledge_base_to_out(knowledge_base: KnowledgeBase) -> KnowledgeBaseOut:
-    documents = knowledge_base.documents or []
     return KnowledgeBaseOut(
         id=knowledge_base.id,
         name=knowledge_base.name,
-        description=knowledge_base.description,
-        document_count=len(documents),
-        chunk_count=sum(len(document.chunks or []) for document in documents),
+        category=knowledge_base.category,
+        file_name=knowledge_base.file_name,
+        file_path=knowledge_base.file_path,
+        file_size=knowledge_base.file_size,
+        status=knowledge_base.status,
+        embedding_status=knowledge_base.embedding_status,
+        embedding_error=knowledge_base.embedding_error,
+        embedding_retry_count=knowledge_base.embedding_retry_count or 0,
+        embedding_dimension=knowledge_base.embedding_dimension,
+        last_embedded_at=knowledge_base.last_embedded_at,
+        chunk_count=len(knowledge_base.chunks or []),
+        question_count=knowledge_base.question_count or 0,
         created_at=knowledge_base.created_at,
         updated_at=knowledge_base.updated_at,
     )
 
 
-def _document_to_out(document: KnowledgeDocument) -> KnowledgeDocumentOut:
-    return KnowledgeDocumentOut(
-        id=document.id,
-        knowledge_base_id=document.knowledge_base_id,
-        file_name=document.file_name,
-        file_path=document.file_path,
-        file_size=document.file_size,
-        status=document.status,
-        embedding_status=document.embedding_status,
-        embedding_error=document.embedding_error,
-        embedding_retry_count=document.embedding_retry_count or 0,
-        embedding_dimension=document.embedding_dimension,
-        last_embedded_at=document.last_embedded_at,
-        chunk_count=len(document.chunks or []),
-        created_at=document.created_at,
-        updated_at=document.updated_at,
-    )
+def _is_processing(knowledge_base: KnowledgeBase) -> bool:
+    return knowledge_base.status == STATUS_PARSING or knowledge_base.embedding_status == EMBEDDING_STATUS_RUNNING
 
 
 def _get_knowledge_base_or_404(db: Session, knowledge_base_id: str) -> KnowledgeBase:
@@ -1549,27 +1533,44 @@ def _get_knowledge_base_or_404(db: Session, knowledge_base_id: str) -> Knowledge
     return knowledge_base
 
 
-def _get_knowledge_document_or_404(db: Session, document_id: str) -> KnowledgeDocument:
-    document = db.query(KnowledgeDocument).filter(KnowledgeDocument.id == document_id).first()
-    if not document:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Knowledge document not found")
-    return document
-
-
-def _resolve_document_file_path(document: KnowledgeDocument, require_exists: bool) -> Path:
-    stored_path = (settings.project_root / document.file_path).resolve()
+def _resolve_knowledge_base_file_path(knowledge_base: KnowledgeBase, require_exists: bool) -> Path:
+    stored_path = (settings.project_root / knowledge_base.file_path).resolve()
     storage_root = settings.knowledge_storage_dir.resolve()
     try:
         stored_path.relative_to(storage_root)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Knowledge document path is outside storage directory",
+            detail="Knowledge base file path is outside storage directory",
         ) from exc
 
     if require_exists and not stored_path.is_file():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Knowledge document file not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Knowledge base file not found")
     return stored_path
+
+
+def _normalize_name(name: str | None) -> str | None:
+    normalized = (name or "").strip()
+    if len(normalized) > MAX_NAME_LENGTH:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Knowledge base name must not exceed {MAX_NAME_LENGTH} characters",
+        )
+    return normalized or None
+
+
+def _normalize_category(category: str | None) -> str | None:
+    normalized = (category or "").strip()
+    if len(normalized) > MAX_CATEGORY_LENGTH:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Category must not exceed {MAX_CATEGORY_LENGTH} characters",
+        )
+    return normalized or None
+
+
+def _default_name(file_name: str) -> str:
+    return Path(file_name).stem.strip() or file_name
 
 
 def _safe_file_name(file_name: str) -> str:

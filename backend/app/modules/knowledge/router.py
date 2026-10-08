@@ -1,10 +1,13 @@
-from fastapi import APIRouter, Depends, File, UploadFile
+import logging
+import threading
+
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.common.response import success
-from app.core.database import get_db
+from app.core.database import SessionLocal, get_db
 from app.modules.ai.client import (
     chat_text,
     chat_text_stream,
@@ -13,29 +16,26 @@ from app.modules.ai.client import (
     rewrite_rag_queries,
 )
 from app.modules.resume.report import build_content_disposition
-from app.modules.knowledge.schemas import KnowledgeBaseCreate, RagChatCreate
+from app.modules.knowledge.schemas import KnowledgeBaseUpdate, RagChatCreate
 from app.modules.knowledge.service import (
     chat_with_knowledge_base,
-    create_knowledge_base,
-    delete_knowledge_document,
-    get_knowledge_document_download,
-    list_document_chunks,
-    list_knowledge_base_documents,
+    delete_knowledge_base,
+    get_knowledge_base_download,
+    list_knowledge_base_categories,
+    list_knowledge_base_chunks,
     list_knowledge_bases,
     list_rag_conversation_messages,
-    reindex_knowledge_document,
+    list_unfinished_knowledge_base_ids,
+    reindex_knowledge_base,
+    run_knowledge_base_processing,
     stream_chat_with_knowledge_base,
-    upload_knowledge_document,
+    update_knowledge_base,
+    upload_knowledge_base,
 )
 from app.modules.knowledge.vector_store import get_vector_store
 
 router = APIRouter()
-
-
-@router.post("/knowledge-bases")
-async def create_base(payload: KnowledgeBaseCreate, db: Session = Depends(get_db)):
-    knowledge_base = create_knowledge_base(db, payload)
-    return success(knowledge_base.model_dump(mode="json"), message="created")
+logger = logging.getLogger(__name__)
 
 
 @router.get("/knowledge-bases")
@@ -44,41 +44,74 @@ async def get_bases(db: Session = Depends(get_db)):
     return success([base.model_dump(mode="json") for base in bases])
 
 
-@router.post("/knowledge-bases/{knowledge_base_id}/documents")
-async def upload_document(
-    knowledge_base_id: str,
-    file: UploadFile = File(...),
-    db: Session = Depends(get_db),
-):
-    document = await upload_knowledge_document(
-        db,
+@router.get("/knowledge-bases/categories")
+async def get_categories(db: Session = Depends(get_db)):
+    return success(list_knowledge_base_categories(db))
+
+
+def schedule_processing(background_tasks: BackgroundTasks, knowledge_base_id: str) -> None:
+    background_tasks.add_task(
+        run_knowledge_base_processing,
         knowledge_base_id,
-        file,
         embed_texts=embed_texts,
         # expand_chunk_queries 已禁用：该功能对每个 chunk 单独调用 AI 生成扩展查询，
-        # 导致上传耗时与 chunk 数量成正比（百个 chunk 的文档需要数百次 AI 请求）。
-        # 如需启用，请在后台异步任务中处理，不要在上传接口的同步流程中调用。
+        # 处理耗时与 chunk 数量成正比（百个 chunk 的文档需要数百次 AI 请求）。
         expand_chunk_queries=None,
         vector_store=get_vector_store(),
     )
-    return success(document.model_dump(mode="json"), message="uploaded")
 
 
-@router.get("/knowledge-bases/{knowledge_base_id}/documents")
-async def get_documents(knowledge_base_id: str, db: Session = Depends(get_db)):
-    documents = list_knowledge_base_documents(db, knowledge_base_id)
-    return success([document.model_dump(mode="json") for document in documents])
+def resume_unfinished_processing() -> None:
+    """Re-run knowledge bases left half-processed by a restart, in a background thread."""
+
+    def run() -> None:
+        db = SessionLocal()
+        try:
+            knowledge_base_ids = list_unfinished_knowledge_base_ids(db)
+        finally:
+            db.close()
+        if knowledge_base_ids:
+            logger.info("Resuming processing for %d knowledge base(s)", len(knowledge_base_ids))
+        for knowledge_base_id in knowledge_base_ids:
+            run_knowledge_base_processing(
+                knowledge_base_id,
+                embed_texts=embed_texts,
+                expand_chunk_queries=None,
+                vector_store=get_vector_store(),
+            )
+
+    threading.Thread(target=run, name="knowledge-base-recovery", daemon=True).start()
 
 
-@router.get("/knowledge-documents/{document_id}/chunks")
-async def get_chunks(document_id: str, db: Session = Depends(get_db)):
-    chunks = list_document_chunks(db, document_id)
+@router.post("/knowledge-bases/upload")
+async def upload_base(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    name: str | None = Form(default=None),
+    category: str | None = Form(default=None),
+    db: Session = Depends(get_db),
+):
+    result = await upload_knowledge_base(db, file, name=name, category=category)
+    if not result.duplicate:
+        schedule_processing(background_tasks, result.knowledge_base.id)
+    return success(result.model_dump(mode="json"), message="duplicate" if result.duplicate else "uploaded")
+
+
+@router.patch("/knowledge-bases/{knowledge_base_id}")
+async def update_base(knowledge_base_id: str, payload: KnowledgeBaseUpdate, db: Session = Depends(get_db)):
+    knowledge_base = update_knowledge_base(db, knowledge_base_id, payload)
+    return success(knowledge_base.model_dump(mode="json"), message="updated")
+
+
+@router.get("/knowledge-bases/{knowledge_base_id}/chunks")
+async def get_chunks(knowledge_base_id: str, db: Session = Depends(get_db)):
+    chunks = list_knowledge_base_chunks(db, knowledge_base_id)
     return success([chunk.model_dump(mode="json") for chunk in chunks])
 
 
-@router.get("/knowledge-documents/{document_id}/download")
-async def download_document(document_id: str, db: Session = Depends(get_db)):
-    download = get_knowledge_document_download(db, document_id)
+@router.get("/knowledge-bases/{knowledge_base_id}/download")
+async def download_base(knowledge_base_id: str, db: Session = Depends(get_db)):
+    download = get_knowledge_base_download(db, knowledge_base_id)
     return FileResponse(
         path=download.file_path,
         filename=download.file_name,
@@ -87,22 +120,17 @@ async def download_document(document_id: str, db: Session = Depends(get_db)):
     )
 
 
-@router.delete("/knowledge-documents/{document_id}")
-async def remove_document(document_id: str, db: Session = Depends(get_db)):
-    delete_knowledge_document(db, document_id, vector_store=get_vector_store())
+@router.delete("/knowledge-bases/{knowledge_base_id}")
+async def remove_base(knowledge_base_id: str, db: Session = Depends(get_db)):
+    delete_knowledge_base(db, knowledge_base_id, vector_store=get_vector_store())
     return success(message="deleted")
 
 
-@router.post("/knowledge-documents/{document_id}/reindex")
-async def reindex_document(document_id: str, db: Session = Depends(get_db)):
-    document = reindex_knowledge_document(
-        db,
-        document_id,
-        embed_texts=embed_texts,
-        expand_chunk_queries=None,
-        vector_store=get_vector_store(),
-    )
-    return success(document.model_dump(mode="json"), message="reindexed")
+@router.post("/knowledge-bases/{knowledge_base_id}/reindex")
+async def reindex_base(knowledge_base_id: str, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+    knowledge_base = reindex_knowledge_base(db, knowledge_base_id)
+    schedule_processing(background_tasks, knowledge_base.id)
+    return success(knowledge_base.model_dump(mode="json"), message="queued")
 
 
 @router.post("/rag/chat")

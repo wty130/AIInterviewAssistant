@@ -1,6 +1,34 @@
+from app.modules.interview.rubric import RESUME_RUBRIC, RubricDimension
+
 INTERVIEW_SYSTEM_PROMPT = """你是一名严格、专业、但表达清晰的技术面试官。
 你必须只输出合法 JSON，不要输出 Markdown 代码块，也不要输出解释性前后缀。
 """
+
+
+def _follow_up_requirement(follow_up_count: int) -> str:
+    if follow_up_count <= 0:
+        return "- 不需要追问，followUps 输出空数组。"
+    return (
+        f"- 每道主问题额外生成恰好 {follow_up_count} 个追问，写入 followUps。"
+        "追问要顺着主问题层层深入，按“使用经验 → 核心原理 → 边界/优化”的顺序递进，不要另起话题。\n"
+        "- 每个追问也要给出 referencePoints。"
+    )
+
+
+def _questions_json_shape(category_hint: str, difficulty: str) -> str:
+    return f"""{{
+  "questions": [
+    {{
+      "question": "主问题文本",
+      "category": "{category_hint}",
+      "difficulty": "{difficulty}",
+      "referencePoints": ["考察点1", "考察点2"],
+      "followUps": [
+        {{"question": "追问文本", "referencePoints": ["考察点1", "考察点2"]}}
+      ]
+    }}
+  ]
+}}"""
 
 
 def build_interview_questions_prompt(
@@ -10,9 +38,10 @@ def build_interview_questions_prompt(
     difficulty: str,
     question_count: int,
     existing_questions: list[str] | None = None,
+    follow_up_count: int = 0,
 ) -> str:
     existing_questions = existing_questions or []
-    return f"""请基于候选人的简历和简历分析报告，生成 {question_count} 道定制化模拟面试题。
+    return f"""请基于候选人的简历和简历分析报告，生成 {question_count} 道定制化模拟面试主问题。
 
 要求：
 - 目标岗位：{target_role}
@@ -21,6 +50,8 @@ def build_interview_questions_prompt(
 - 问题要覆盖项目经历、技术能力、工程判断、表达深度。
 - 不要重复已问过的问题。
 - 每道题必须给出考察点 referencePoints。
+{_follow_up_requirement(follow_up_count)}
+- questions 数组必须恰好包含 {question_count} 个主问题，追问只放在 followUps 里，不要单独列为主问题。
 
 已问过的问题：
 {existing_questions}
@@ -32,16 +63,42 @@ def build_interview_questions_prompt(
 {resume_text}
 
 请严格输出如下 JSON 结构：
-{{
-  "questions": [
-    {{
-      "question": "问题文本",
-      "category": "项目深挖/技术能力/工程实践/行为面试",
-      "difficulty": "{difficulty}",
-      "referencePoints": ["考察点1", "考察点2"]
-    }}
-  ]
-}}
+{_questions_json_shape("项目深挖/技术能力/工程实践/行为面试", difficulty)}
+"""
+
+
+def build_knowledge_interview_questions_prompt(
+    knowledge_context: str,
+    target_role: str,
+    difficulty: str,
+    question_count: int,
+    existing_questions: list[str] | None = None,
+    follow_up_count: int = 0,
+) -> str:
+    existing_questions = existing_questions or []
+    return f"""请基于下面的知识库资料片段，生成 {question_count} 道模拟面试主问题。
+
+要求：
+- 目标岗位：{target_role}
+- 难度：{difficulty}
+- 每道题都必须能在资料中找到答案依据，考察对知识点的理解、原理和实际应用，不要考资料里没有的内容。
+- 尽量覆盖不同的片段和知识点，不要多道题考同一个点。
+- 可以把知识点放进真实工作场景里提问（例如“线上遇到某问题你会怎么排查”），不要只是照抄资料里的原题。
+- 不要重复已问过的问题。
+- referencePoints 写出合格回答应包含的 2 到 4 个要点，要点必须来自资料。
+- category 写这道题所属的知识主题，例如“Redis 持久化”“缓存一致性”。
+{_follow_up_requirement(follow_up_count)}
+- 追问同样必须能在资料中找到依据。
+- questions 数组必须恰好包含 {question_count} 个主问题，追问只放在 followUps 里，不要单独列为主问题。
+
+已问过的问题：
+{existing_questions}
+
+资料片段：
+{knowledge_context}
+
+请严格输出如下 JSON 结构：
+{_questions_json_shape("知识主题", difficulty)}
 """
 
 
@@ -49,9 +106,12 @@ def build_answer_evaluation_prompt(
     question: str,
     answer_text: str,
     reference_points: list[str] | None = None,
+    rubric: tuple[RubricDimension, ...] = RESUME_RUBRIC,
 ) -> str:
     reference_points = reference_points or []
-    return f"""请作为技术面试官评估候选人的回答。
+    dimension_lines = "\n".join(f"- {d.key}（{d.label}）：{d.description}" for d in rubric)
+    rubric_json = ",\n".join(f'    "{d.key}": <0-100 的整数>' for d in rubric)
+    return f"""请作为严格的技术面试官评估候选人的回答。
 
 面试问题：
 {question}
@@ -62,33 +122,64 @@ def build_answer_evaluation_prompt(
 候选人回答：
 {answer_text}
 
-评分要求：
-- score 是 0 到 100 的整数。
-- rubricScores 必须包含 relevance、structure、technicalDepth、projectSpecificity、measurableOutcome，均为 0 到 100 的整数。
-- score 应该综合 rubricScores，不能和各维度分数明显矛盾。
-- relevance 评价回答是否正面回应问题并覆盖考察点。
-- structure 评价表达是否有清晰背景、行动和结果。
-- technicalDepth 评价技术原理、取舍、边界和风险说明是否充分。
-- projectSpecificity 评价回答是否结合真实项目细节，而不是泛泛而谈。
-- measurableOutcome 评价是否给出指标、规模、效果或验证方式。
-- feedback 要指出回答是否命中考察点。
-- strengths 写具体优点，不要空泛。
-- weaknesses 写具体不足。
+评分维度（rubricScores 必须包含以下全部维度，各维度独立打分）：
+{dimension_lines}
+
+评分标尺（每个维度都按此标尺打分，务必拉开区分度）：
+- 90-100：可以直接作为标准答案，全面、准确、有深度，几乎挑不出问题。这一档应当少见。
+- 75-89：正确且较完整，但有明显遗漏、深度不足或个别不准确之处。
+- 60-74：大方向正确，但缺少关键要点、原理或细节。
+- 40-59：部分正确，存在明显错误或大量遗漏。
+- 0-39：答非所问或基本错误。
+- 不要给所有维度相同或相近的分数，要根据回答在每个维度上的实际表现分别判断。
+- 回答长不等于回答好：堆砌与问题无关的内容、照搬资料而没有回应问题，都要扣分。
+
+其他要求：
+- 不需要输出总分，总分由系统根据各维度计算。
+- feedback 用 2 到 4 句话指出回答是否命中考察点，以及最主要的提升方向。
+- strengths 写 1 到 3 条具体优点，每条不超过 40 字。
+- weaknesses 写 1 到 3 条具体不足，每条不超过 40 字。
 - followUpQuestion 生成一个自然的追问。
 
 请严格输出如下 JSON 结构：
 {{
-  "score": 82,
   "feedback": "整体评价",
   "rubricScores": {{
-    "relevance": 85,
-    "structure": 78,
-    "technicalDepth": 82,
-    "projectSpecificity": 88,
-    "measurableOutcome": 70
+{rubric_json}
   }},
-  "strengths": ["优点1", "优点2"],
-  "weaknesses": ["不足1", "不足2"],
+  "strengths": ["优点1"],
+  "weaknesses": ["不足1"],
   "followUpQuestion": "追问问题"
+}}
+"""
+
+
+def build_report_summary_prompt(question_reviews: list[dict]) -> str:
+    """Condense per-question feedback into a short report summary."""
+    blocks = []
+    for index, review in enumerate(question_reviews, start=1):
+        kind = "追问" if review.get("isFollowUp") else "主问题"
+        blocks.append(
+            f"第 {index} 题（{kind}，{review.get('score', '-')} 分）：{review.get('question', '')}\n"
+            f"  优点：{review.get('strengths') or []}\n"
+            f"  不足：{review.get('weaknesses') or []}"
+        )
+    reviews_text = "\n".join(blocks)
+    return f"""下面是一场模拟面试中每道题的评价，请把它们归纳成整场面试的复盘结论。
+
+要求：
+- strengths：归纳 3 到 5 条整场最突出的亮点，合并相似内容，每条不超过 40 字。
+- weaknesses：归纳 3 到 5 条最需要改进的薄弱点，优先选出现在多道题里的共性问题，每条不超过 40 字。
+- practiceTopics：给出 2 到 5 个接下来最值得练习的主题，每个不超过 12 字。
+- 只根据下面的评价内容归纳，不要编造。
+
+逐题评价：
+{reviews_text}
+
+请严格输出如下 JSON 结构：
+{{
+  "strengths": ["亮点1"],
+  "weaknesses": ["薄弱点1"],
+  "practiceTopics": ["练习主题1"]
 }}
 """

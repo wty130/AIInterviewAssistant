@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.interview.models import InterviewReport, InterviewSession
 from app.modules.interview.service import get_interview_report
+from app.modules.interview.rubric import ALL_DIMENSIONS
 from app.modules.resume.models import Resume
 from app.modules.resume.report import (
     _as_text,
@@ -111,17 +112,10 @@ def _build_interview_meta_table(
 
 
 def _build_rubric_table(rubric_averages: dict[str, Any], styles: dict) -> Table:
-    labels = {
-        "relevance": "相关性",
-        "structure": "结构表达",
-        "technicalDepth": "技术深度",
-        "projectSpecificity": "项目真实性",
-        "measurableOutcome": "量化结果",
-    }
     rows = [["维度", "平均分"]]
-    for key, label in labels.items():
+    for key, dimension in ALL_DIMENSIONS.items():
         if key in rubric_averages:
-            rows.append([label, str(rubric_averages[key])])
+            rows.append([dimension.label, str(rubric_averages[key])])
     return _styled_table(_paragraph_rows(rows, styles), [92 * mm, 76 * mm], has_header=True)
 
 

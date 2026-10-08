@@ -1,4 +1,4 @@
-import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type MouseEvent, useEffect, useMemo, useRef, useState } from 'react'
 import AddRoundedIcon from '@mui/icons-material/AddRounded'
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded'
 import CheckBoxOutlineBlankRoundedIcon from '@mui/icons-material/CheckBoxOutlineBlankRounded'
@@ -7,8 +7,10 @@ import ChatBubbleOutlineRoundedIcon from '@mui/icons-material/ChatBubbleOutlineR
 import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded'
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded'
 import DescriptionRoundedIcon from '@mui/icons-material/DescriptionRounded'
+import IndeterminateCheckBoxRoundedIcon from '@mui/icons-material/IndeterminateCheckBoxRounded'
 import MoreHorizRoundedIcon from '@mui/icons-material/MoreHorizRounded'
 import PushPinRoundedIcon from '@mui/icons-material/PushPinRounded'
+import RecordVoiceOverRoundedIcon from '@mui/icons-material/RecordVoiceOverRounded'
 import SmartToyRoundedIcon from '@mui/icons-material/SmartToyRounded'
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import SendRoundedIcon from '@mui/icons-material/SendRounded'
@@ -30,11 +32,15 @@ import {
 } from '@mui/material'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { chatWithKnowledgeBaseStream, listKnowledgeBases, listKnowledgeDocuments } from '../api/knowledge'
-import type { KnowledgeBase, KnowledgeDocument, RagChatResult, RagSource } from '../types/knowledge'
+import { chatWithKnowledgeBaseStream, listKnowledgeBases } from '../api/knowledge'
+import { KnowledgeInterviewDialog } from '../components/KnowledgeInterviewDialog'
+import type { KnowledgeBase, RagChatResult, RagSource } from '../types/knowledge'
+
+const UNCATEGORIZED_LABEL = '未分类'
 
 interface AssistantPageProps {
   onOpenKnowledge?: () => void
+  onInterviewCreated?: (sessionId: string) => void
 }
 
 interface LocalConversation {
@@ -55,12 +61,11 @@ interface AssistantMessage {
 
 type MessageFeedback = 'up' | 'down'
 
-export function AssistantPage({ onOpenKnowledge }: AssistantPageProps) {
+export function AssistantPage({ onOpenKnowledge, onInterviewCreated }: AssistantPageProps) {
   const [bases, setBases] = useState<KnowledgeBase[]>([])
-  const [documents, setDocuments] = useState<KnowledgeDocument[]>([])
-  const [selectedBaseId, setSelectedBaseId] = useState('')
-  const [selectedDocumentIds, setSelectedDocumentIds] = useState<string[]>([])
-  const [documentQuery, setDocumentQuery] = useState('')
+  const [selectedBaseIds, setSelectedBaseIds] = useState<string[]>([])
+  const [baseQuery, setBaseQuery] = useState('')
+  const [interviewBases, setInterviewBases] = useState<KnowledgeBase[] | null>(null)
   const [question, setQuestion] = useState('')
   const [result, setResult] = useState<RagChatResult | null>(null)
   const [messages, setMessages] = useState<AssistantMessage[]>([])
@@ -72,90 +77,53 @@ export function AssistantPage({ onOpenKnowledge }: AssistantPageProps) {
   } | null>(null)
   const [messageFeedback, setMessageFeedback] = useState<Record<string, MessageFeedback>>({})
   const [copiedMessageId, setCopiedMessageId] = useState('')
-  const [isLoading, setIsLoading] = useState(false)
-  const [isDocumentsLoading, setIsDocumentsLoading] = useState(false)
+  const [isLoading, setIsLoading] = useState(true)
   const [isAsking, setIsAsking] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const documentsRequestIdRef = useRef(0)
   const chatScrollRef = useRef<HTMLDivElement | null>(null)
 
-  const selectedBase = useMemo(
-    () => bases.find((item) => item.id === selectedBaseId) ?? null,
-    [bases, selectedBaseId],
-  )
+  const selectableBaseIds = useMemo(() => bases.filter(isSearchable).map((base) => base.id), [bases])
 
-  const filteredDocuments = useMemo(() => {
-    const keyword = documentQuery.trim().toLowerCase()
-    if (!keyword) return documents
-    return documents.filter((document) => document.file_name.toLowerCase().includes(keyword))
-  }, [documentQuery, documents])
+  const baseGroups = useMemo(() => {
+    const keyword = baseQuery.trim().toLowerCase()
+    const matches = keyword
+      ? bases.filter(
+          (base) =>
+            base.name.toLowerCase().includes(keyword) ||
+            base.file_name.toLowerCase().includes(keyword) ||
+            (base.category ?? '').toLowerCase().includes(keyword),
+        )
+      : bases
+    return groupByCategory(matches)
+  }, [baseQuery, bases])
+
+  const selectedBases = useMemo(
+    () => bases.filter((base) => selectedBaseIds.includes(base.id)),
+    [bases, selectedBaseIds],
+  )
 
   const sortedConversations = useMemo(
     () => [...conversations].sort((left, right) => Number(Boolean(right.isPinned)) - Number(Boolean(left.isPinned))),
     [conversations],
   )
 
-  const loadBases = useCallback(async () => {
-    setIsLoading(true)
-    setError(null)
-
-    try {
-      const nextBases = await listKnowledgeBases()
-      const searchableBases = nextBases.filter((base) => base.document_count > 0)
-      setBases(searchableBases)
-      setSelectedBaseId((current) =>
-        searchableBases.some((base) => base.id === current)
-          ? current
-          : searchableBases[0]?.id || '',
-      )
-    } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : '加载知识库失败')
-    } finally {
-      setIsLoading(false)
-    }
-  }, [])
-
-  const loadDocuments = useCallback(async (knowledgeBaseId: string, signal?: AbortSignal) => {
-    const requestId = documentsRequestIdRef.current + 1
-    documentsRequestIdRef.current = requestId
-    setDocuments([])
-    setSelectedDocumentIds([])
-
-    if (!knowledgeBaseId) {
-      setIsDocumentsLoading(false)
-      return
-    }
-
-    setIsDocumentsLoading(true)
-    try {
-      const nextDocuments = await listKnowledgeDocuments(knowledgeBaseId, signal)
-      if (signal?.aborted || requestId !== documentsRequestIdRef.current) return
-      setDocuments(nextDocuments)
-      setSelectedDocumentIds(nextDocuments.filter((item) => item.status === 'parsed').map((item) => item.id))
-    } catch (loadError) {
-      if (signal?.aborted || requestId !== documentsRequestIdRef.current) return
-      setError(loadError instanceof Error ? loadError.message : '加载文档失败')
-    } finally {
-      if (!signal?.aborted && requestId === documentsRequestIdRef.current) {
-        setIsDocumentsLoading(false)
-      }
-    }
-  }, [])
-
-  useEffect(() => {
-    const timeoutId = window.setTimeout(() => {
-      void loadBases()
-    }, 0)
-
-    return () => window.clearTimeout(timeoutId)
-  }, [loadBases])
-
   useEffect(() => {
     const controller = new AbortController()
-    void loadDocuments(selectedBaseId, controller.signal)
-
+    listKnowledgeBases(controller.signal)
+      .then((nextBases) => {
+        setBases(nextBases)
+        // Search every ready knowledge base by default; the user can narrow it down.
+        setSelectedBaseIds(nextBases.filter(isSearchable).map((base) => base.id))
+      })
+      .catch((loadError: unknown) => {
+        if (controller.signal.aborted) return
+        setError(loadError instanceof Error ? loadError.message : '加载知识库失败')
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setIsLoading(false)
+      })
     return () => controller.abort()
-  }, [loadDocuments, selectedBaseId])
+  }, [])
 
   useEffect(() => {
     const scrollContainer = chatScrollRef.current
@@ -169,14 +137,14 @@ export function AssistantPage({ onOpenKnowledge }: AssistantPageProps) {
   }, [messages])
 
   async function handleAsk() {
-    if (!selectedBaseId || !question.trim() || selectedDocumentIds.length === 0) return
+    if (!question.trim() || selectedBaseIds.length === 0) return
 
     const askedQuestion = question.trim()
     const requestId = `${Date.now()}`
     const assistantMessageId = `${requestId}-assistant`
     const pendingResult: RagChatResult = {
       conversation_id: activeConversationId,
-      knowledge_base_id: selectedBaseId,
+      knowledge_base_ids: selectedBaseIds,
       question: askedQuestion,
       answer: '',
       has_evidence: false,
@@ -209,9 +177,8 @@ export function AssistantPage({ onOpenKnowledge }: AssistantPageProps) {
     try {
       const nextResult = await chatWithKnowledgeBaseStream(
         {
-          knowledge_base_id: selectedBaseId,
+          knowledge_base_ids: selectedBaseIds,
           conversation_id: activeConversationId || undefined,
-          document_ids: selectedDocumentIds,
           question: askedQuestion,
         },
         {
@@ -332,11 +299,20 @@ export function AssistantPage({ onOpenKnowledge }: AssistantPageProps) {
     setMessages(buildMessagesFromResult(conversation.result))
   }
 
-  function toggleDocument(documentId: string) {
-    setSelectedDocumentIds((current) =>
-      current.includes(documentId)
-        ? current.filter((item) => item !== documentId)
-        : [...current, documentId],
+  function toggleBase(knowledgeBaseId: string) {
+    setSelectedBaseIds((current) =>
+      current.includes(knowledgeBaseId)
+        ? current.filter((item) => item !== knowledgeBaseId)
+        : [...current, knowledgeBaseId],
+    )
+  }
+
+  /** Select the whole group, or clear it when every searchable base in it is already selected. */
+  function toggleGroup(groupBases: KnowledgeBase[]) {
+    const groupIds = groupBases.filter(isSearchable).map((base) => base.id)
+    const allSelected = groupIds.every((id) => selectedBaseIds.includes(id))
+    setSelectedBaseIds((current) =>
+      allSelected ? current.filter((id) => !groupIds.includes(id)) : [...new Set([...current, ...groupIds])],
     )
   }
 
@@ -414,6 +390,14 @@ export function AssistantPage({ onOpenKnowledge }: AssistantPageProps) {
           <Button variant="outlined" startIcon={<ArrowBackRoundedIcon />} onClick={onOpenKnowledge}>
             上传知识库
           </Button>
+          <Button
+            variant="outlined"
+            startIcon={<RecordVoiceOverRoundedIcon />}
+            disabled={selectedBases.length === 0}
+            onClick={() => setInterviewBases(selectedBases)}
+          >
+            用所选知识库面试
+          </Button>
           <Button variant="outlined" onClick={startNewConversation}>
             新对话
           </Button>
@@ -422,6 +406,15 @@ export function AssistantPage({ onOpenKnowledge }: AssistantPageProps) {
 
       {error && <Alert severity="error">{error}</Alert>}
       {isLoading && <LinearProgress />}
+
+      <KnowledgeInterviewDialog
+        knowledgeBases={interviewBases}
+        onClose={() => setInterviewBases(null)}
+        onCreated={(sessionId) => {
+          setInterviewBases(null)
+          onInterviewCreated?.(sessionId)
+        }}
+      />
 
       <Box className="assistant-workbench-grid">
         <Paper className="assistant-history-panel">
@@ -503,9 +496,17 @@ export function AssistantPage({ onOpenKnowledge }: AssistantPageProps) {
         <Paper className="assistant-chat-panel">
           <Box className="assistant-chat-head">
             <Box>
-              <Typography component="h2">{selectedBase?.name || '请选择知识库'}</Typography>
+              <Typography component="h2">
+                {selectedBases.length === 0
+                  ? '请选择知识库'
+                  : selectedBases.length === 1
+                    ? selectedBases[0].name
+                    : `已选 ${selectedBases.length} 个知识库`}
+              </Typography>
               <Typography component="span">
-                {selectedDocumentIds.length} 个文档参与检索
+                {selectedBases.length > 1
+                  ? selectedBases.map((base) => base.name).join('、')
+                  : `${selectedBases.length} 个知识库参与检索`}
               </Typography>
             </Box>
           </Box>
@@ -514,7 +515,7 @@ export function AssistantPage({ onOpenKnowledge }: AssistantPageProps) {
             {messages.length === 0 ? (
               <Box className="assistant-answer-empty">
                 <ChatBubbleOutlineRoundedIcon />
-                <Typography component="strong">选择右侧资料后开始提问</Typography>
+                <Typography component="strong">选择右侧知识库后开始提问</Typography>
                 <Typography component="span">回答会引用命中的知识库片段，方便复盘和继续追问。</Typography>
               </Box>
             ) : (
@@ -614,7 +615,7 @@ export function AssistantPage({ onOpenKnowledge }: AssistantPageProps) {
             <Button
               variant="contained"
               endIcon={<SendRoundedIcon />}
-              disabled={!selectedBaseId || !question.trim() || selectedDocumentIds.length === 0 || isAsking}
+              disabled={!question.trim() || selectedBaseIds.length === 0 || isAsking}
               onClick={handleAsk}
             >
               {isAsking ? '检索中' : '发送'}
@@ -625,28 +626,16 @@ export function AssistantPage({ onOpenKnowledge }: AssistantPageProps) {
         <Paper className="assistant-scope-panel">
           <Box className="assistant-side-title">
             <Typography component="h2">选择知识库</Typography>
+            <Typography component="span" className="assistant-selection-count">
+              {selectedBaseIds.length}/{selectableBaseIds.length}
+            </Typography>
           </Box>
 
           <TextField
-            select
-            value={selectedBaseId}
-            onChange={(event) => setSelectedBaseId(event.target.value)}
-            size="small"
-            fullWidth
-            disabled={bases.length === 0}
-          >
-            {bases.map((base) => (
-              <MenuItem key={base.id} value={base.id}>
-                {base.name}
-              </MenuItem>
-            ))}
-          </TextField>
-
-          <TextField
             className="assistant-document-search"
-            value={documentQuery}
-            onChange={(event) => setDocumentQuery(event.target.value)}
-            placeholder="搜索资料..."
+            value={baseQuery}
+            onChange={(event) => setBaseQuery(event.target.value)}
+            placeholder="搜索知识库或分类..."
             size="small"
             fullWidth
             slotProps={{
@@ -660,48 +649,80 @@ export function AssistantPage({ onOpenKnowledge }: AssistantPageProps) {
             }}
           />
 
-          {isDocumentsLoading && <LinearProgress />}
-
           <Box className="assistant-document-picker">
-            {filteredDocuments.length === 0 ? (
-              <Box className="assistant-muted-empty">暂无可检索文档</Box>
+            {baseGroups.length === 0 ? (
+              <Box className="assistant-muted-empty">{bases.length === 0 ? '暂无知识库' : '没有匹配的知识库'}</Box>
             ) : (
-              filteredDocuments.map((document) => {
-                const checked = selectedDocumentIds.includes(document.id)
+              baseGroups.map((group) => {
+                const groupIds = group.bases.filter(isSearchable).map((base) => base.id)
+                const selectedInGroup = groupIds.filter((id) => selectedBaseIds.includes(id)).length
                 return (
-                  <Tooltip
-                    key={document.id}
-                    arrow
-                    placement="left"
-                    title={document.file_name}
-                  >
-                    <span className="assistant-document-tooltip">
-                      <button
-                        type="button"
-                        className={checked ? 'active' : ''}
-                        disabled={document.status !== 'parsed'}
-                        onClick={() => toggleDocument(document.id)}
-                      >
-                        {checked ? <CheckBoxRoundedIcon /> : <CheckBoxOutlineBlankRoundedIcon />}
-                        <Box>
-                          <strong>{document.file_name}</strong>
-                          <span>{formatFileSize(document.file_size)} · {document.chunk_count} 个片段</span>
-                        </Box>
-                      </button>
-                    </span>
-                  </Tooltip>
+                  <Box key={group.name} className="assistant-base-group">
+                    <button
+                      type="button"
+                      className="assistant-base-group-head"
+                      disabled={groupIds.length === 0}
+                      onClick={() => toggleGroup(group.bases)}
+                    >
+                      {selectedInGroup > 0 && selectedInGroup === groupIds.length ? (
+                        <CheckBoxRoundedIcon />
+                      ) : selectedInGroup > 0 ? (
+                        <IndeterminateCheckBoxRoundedIcon />
+                      ) : (
+                        <CheckBoxOutlineBlankRoundedIcon />
+                      )}
+                      <strong>{group.name}</strong>
+                      <span>
+                        {selectedInGroup}/{groupIds.length}
+                      </span>
+                    </button>
+                    {group.bases.map((base) => {
+                      const checked = selectedBaseIds.includes(base.id)
+                      return (
+                        <Tooltip
+                          key={base.id}
+                          arrow
+                          placement="left"
+                          title={isSearchable(base) ? base.file_name : `${base.file_name}（处理中或处理失败，暂不可检索）`}
+                        >
+                          <span className="assistant-document-tooltip">
+                            <button
+                              type="button"
+                              className={checked ? 'active' : ''}
+                              disabled={!isSearchable(base)}
+                              onClick={() => toggleBase(base.id)}
+                            >
+                              {checked ? <CheckBoxRoundedIcon /> : <CheckBoxOutlineBlankRoundedIcon />}
+                              <Box>
+                                <strong>{base.name}</strong>
+                                <span>
+                                  {formatFileSize(base.file_size)} · {base.chunk_count} 个片段
+                                </span>
+                              </Box>
+                            </button>
+                          </span>
+                        </Tooltip>
+                      )
+                    })}
+                  </Box>
                 )
               })
             )}
           </Box>
 
-          <Button
-            variant="outlined"
-            startIcon={<DescriptionRoundedIcon />}
-            onClick={() => setSelectedDocumentIds(documents.filter((item) => item.status === 'parsed').map((item) => item.id))}
-          >
-            选择全部资料
-          </Button>
+          <Box className="assistant-selection-actions">
+            <Button
+              variant="outlined"
+              startIcon={<DescriptionRoundedIcon />}
+              disabled={selectableBaseIds.length === 0}
+              onClick={() => setSelectedBaseIds(selectableBaseIds)}
+            >
+              全选
+            </Button>
+            <Button variant="text" disabled={selectedBaseIds.length === 0} onClick={() => setSelectedBaseIds([])}>
+              清空
+            </Button>
+          </Box>
         </Paper>
       </Box>
     </Box>
@@ -758,6 +779,27 @@ function AssistantSources({ sources }: { sources: RagSource[] }) {
       ))}
     </Box>
   )
+}
+
+/** Parsed and not being rebuilt right now (chunks are replaced while embedding runs). */
+function isSearchable(base: KnowledgeBase) {
+  return base.status === 'parsed' && base.embedding_status !== 'running'
+}
+
+/** Group knowledge bases by category, named categories first and "未分类" last. */
+function groupByCategory(bases: KnowledgeBase[]) {
+  const groups = new Map<string, KnowledgeBase[]>()
+  for (const base of bases) {
+    const name = base.category || UNCATEGORIZED_LABEL
+    groups.set(name, [...(groups.get(name) ?? []), base])
+  }
+  return [...groups.entries()]
+    .sort(([left], [right]) => {
+      if (left === UNCATEGORIZED_LABEL) return 1
+      if (right === UNCATEGORIZED_LABEL) return -1
+      return left.localeCompare(right, 'zh-CN')
+    })
+    .map(([name, groupBases]) => ({ name, bases: groupBases }))
 }
 
 function formatFileSize(size: number) {

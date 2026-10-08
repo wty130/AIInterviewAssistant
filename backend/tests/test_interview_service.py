@@ -1,11 +1,14 @@
 import unittest
+from uuid import uuid4
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.core.config import settings
 from app.core.database import Base
+from app.modules.knowledge.models import DocumentChunk, KnowledgeBase
 from app.modules.resume.models import Resume, ResumeAnalysis
 from app.modules.interview.models import InterviewAnswer, InterviewReport, InterviewSession
 from app.modules.interview.schemas import InterviewAnswerCreate, InterviewCreate, InterviewQuestionCreate
@@ -179,7 +182,9 @@ class InterviewServiceTest(unittest.TestCase):
 
         self.assertIn("请介绍你的 FastAPI 项目", prompt)
         self.assertIn("我负责接口设计", prompt)
-        self.assertIn("score", prompt)
+        self.assertIn("rubricScores", prompt)
+        self.assertIn("不需要输出总分", prompt)
+        self.assertIn("评分标尺", prompt)
         self.assertIn("followUpQuestion", prompt)
 
     def test_answer_prompt_requires_rubric_scores(self):
@@ -348,15 +353,16 @@ class InterviewServiceTest(unittest.TestCase):
         scores = [80, 90]
 
         def fake_ai_chat(_system_prompt, _user_prompt):
+            # Every dimension gets the same score, so the weighted total equals it.
+            score = scores.pop(0)
             return {
-                "score": scores.pop(0),
                 "feedback": "回答有效。",
                 "rubricScores": {
-                    "relevance": 80,
-                    "structure": 80,
-                    "technicalDepth": 80,
-                    "projectSpecificity": 80,
-                    "measurableOutcome": 80,
+                    "relevance": score,
+                    "structure": score,
+                    "technicalDepth": score,
+                    "projectSpecificity": score,
+                    "measurableOutcome": score,
                 },
                 "strengths": [],
                 "weaknesses": [],
@@ -500,7 +506,11 @@ class InterviewServiceTest(unittest.TestCase):
         )
         self.db.commit()
 
-        report = get_interview_report(self.db, session.id)
+        def unavailable_ai(_system_prompt, _user_prompt):
+            raise RuntimeError("AI down")
+
+        with self.assertLogs("app.modules.interview.service", level="ERROR"):
+            report = get_interview_report(self.db, session.id, ai_chat=unavailable_ai)
 
         self.assertEqual(report.session_id, session.id)
         self.assertEqual(report.overall_score, 83)
@@ -517,7 +527,10 @@ class InterviewServiceTest(unittest.TestCase):
         self.assertEqual(persisted.report_json["questionReviews"][0]["answerText"], "我负责接口设计和数据库建模。")
         self.assertEqual(persisted.report_json["rubricAverages"]["measurableOutcome"], 69)
 
-        reused = get_interview_report(self.db, session.id)
+        def must_not_be_called(_system_prompt, _user_prompt):
+            raise AssertionError("cached report should be reused")
+
+        reused = get_interview_report(self.db, session.id, ai_chat=must_not_be_called)
         self.assertEqual(reused.id, persisted.id)
 
     def test_evaluate_answer_falls_back_in_development_when_ai_fails(self):
@@ -561,6 +574,429 @@ class InterviewServiceTest(unittest.TestCase):
         self.assertGreaterEqual(len(answer.weaknesses_json), 1)
         self.assertIsNotNone(answer.follow_up_question)
 
+    def test_create_session_from_knowledge_bases(self):
+        redis_base = self._create_knowledge_base("Redis 笔记", ["Redis 缓存穿透可以用布隆过滤器和缓存空值解决。"])
+        mysql_base = self._create_knowledge_base("MySQL 索引", ["B+Tree 的叶子节点通过链表连接，适合范围查询。"])
+
+        session = create_interview_session(
+            self.db,
+            InterviewCreate(knowledge_base_ids=[redis_base.id, mysql_base.id], question_count=3),
+        )
+
+        self.assertIsNone(session.resume_id)
+        self.assertEqual(session.knowledge_base_ids, [redis_base.id, mysql_base.id])
+        self.assertEqual(session.source_title, "Redis 笔记、MySQL 索引")
+        self.assertEqual(session.status, "created")
+        self.assertEqual(list_interview_sessions(self.db)[0].source_title, "Redis 笔记、MySQL 索引")
+
+    def test_knowledge_source_title_summarizes_many_bases(self):
+        bases = [self._create_knowledge_base(f"资料{index}", [f"第 {index} 份资料的知识点内容足够长。"]) for index in range(5)]
+
+        session = create_interview_session(
+            self.db,
+            InterviewCreate(knowledge_base_ids=[base.id for base in bases]),
+        )
+
+        self.assertEqual(session.source_title, "资料0、资料1、资料2 等 5 个知识库")
+
+    def test_create_session_requires_exactly_one_source(self):
+        with self.assertRaises(ValidationError):
+            InterviewCreate()
+        with self.assertRaises(ValidationError):
+            InterviewCreate(resume_id="resume-1", knowledge_base_ids=["kb-1"])
+
+    def test_create_session_rejects_missing_or_unprocessed_knowledge_bases(self):
+        ready = self._create_knowledge_base("已就绪", ["Redis 是内存数据库，支持多种数据结构。"])
+        processing = self._create_knowledge_base("处理中", [], status="parsing")
+
+        with self.assertRaises(HTTPException) as missing:
+            create_interview_session(self.db, InterviewCreate(knowledge_base_ids=[ready.id, "missing"]))
+        self.assertEqual(missing.exception.status_code, 404)
+
+        with self.assertRaises(HTTPException) as not_ready:
+            create_interview_session(self.db, InterviewCreate(knowledge_base_ids=[ready.id, processing.id]))
+        self.assertEqual(not_ready.exception.status_code, 400)
+        self.assertIn("处理中", str(not_ready.exception.detail))
+
+    def test_generate_questions_from_knowledge_bases_uses_excerpts_from_each_base(self):
+        redis_base = self._create_knowledge_base(
+            "Redis 笔记",
+            [f"Redis 知识点 {index}：缓存穿透可以用布隆过滤器和缓存空值来解决。" for index in range(10)],
+        )
+        mysql_base = self._create_knowledge_base(
+            "MySQL 索引",
+            ["MySQL 的 B+Tree 叶子节点通过链表连接，适合范围查询。"],
+        )
+        session = create_interview_session(
+            self.db,
+            InterviewCreate(knowledge_base_ids=[redis_base.id, mysql_base.id], question_count=2, target_role="后端开发"),
+        )
+        prompts: list[str] = []
+
+        def fake_ai_chat(_system_prompt, user_prompt):
+            prompts.append(user_prompt)
+            return {
+                "questions": [
+                    {"question": "缓存穿透如何解决？", "category": "Redis 缓存", "referencePoints": ["布隆过滤器", "缓存空值"]},
+                    {"question": "为什么 B+Tree 适合范围查询？", "referencePoints": ["叶子节点链表"]},
+                    {"question": "多出来的题会被截断", "referencePoints": []},
+                ]
+            }
+
+        questions = generate_interview_questions(self.db, session.id, ai_chat=fake_ai_chat)
+
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("来源：Redis 笔记", prompts[0])
+        # The small knowledge base still gets a slot even though the other one has many chunks.
+        self.assertIn("来源：MySQL 索引", prompts[0])
+        self.assertIn("后端开发", prompts[0])
+        self.assertEqual(len(questions), 2)
+        self.assertEqual(questions[0].category, "Redis 缓存")
+        self.assertEqual(questions[1].category, "知识点")
+        self.assertEqual(questions[0].reference_points_json, ["布隆过滤器", "缓存空值"])
+        self.assertEqual(get_interview_session(self.db, session.id).status, "questioning")
+
+    def test_generate_knowledge_questions_falls_back_in_development_when_ai_fails(self):
+        knowledge_base = self._create_knowledge_base(
+            "Redis 笔记",
+            [
+                "缓存穿透指查询不存在的数据。可以用布隆过滤器拦截。也可以缓存空值。",
+                "缓存雪崩指大量 key 在同一时间集中过期。可以给过期时间加随机值，或者做多级缓存。",
+            ],
+            questions=["什么是缓存穿透？", None],
+        )
+        session = create_interview_session(
+            self.db,
+            InterviewCreate(knowledge_base_ids=[knowledge_base.id], question_count=2),
+        )
+        original_env = settings.app_env
+        settings.app_env = "development"
+        self.addCleanup(lambda: setattr(settings, "app_env", original_env))
+
+        def failing_ai_chat(_system_prompt, _user_prompt):
+            raise RuntimeError("Arrearage")
+
+        questions = generate_interview_questions(self.db, session.id, ai_chat=failing_ai_chat)
+
+        self.assertEqual(len(questions), 2)
+        self.assertTrue(any("什么是缓存穿透？" in question.question for question in questions))
+        self.assertTrue(all(question.reference_points_json for question in questions))
+
+    def test_generate_knowledge_questions_requires_usable_content(self):
+        knowledge_base = self._create_knowledge_base("空资料", ["太短"])
+        session = create_interview_session(self.db, InterviewCreate(knowledge_base_ids=[knowledge_base.id]))
+
+        with self.assertRaises(HTTPException) as context:
+            generate_interview_questions(self.db, session.id, ai_chat=lambda *_args: {"questions": []})
+
+        self.assertEqual(context.exception.status_code, 400)
+
+    def test_generate_questions_inserts_follow_ups_after_their_main_question(self):
+        knowledge_base = self._create_knowledge_base(
+            "Redis 笔记",
+            ["Redis 分布式锁释放时要用 Lua 脚本保证比较和删除的原子性，避免误删别人的锁。"],
+        )
+        session = create_interview_session(
+            self.db,
+            InterviewCreate(knowledge_base_ids=[knowledge_base.id], question_count=2, follow_up_count=1),
+        )
+        prompts: list[str] = []
+
+        def fake_ai_chat(_system_prompt, user_prompt):
+            prompts.append(user_prompt)
+            return {
+                "questions": [
+                    {
+                        "question": "分布式锁为什么会误删？",
+                        "category": "Redis 锁",
+                        "referencePoints": ["非原子"],
+                        "followUps": [
+                            {"question": "Lua 脚本为什么能保证原子性？", "referencePoints": ["单线程执行"]},
+                            {"question": "多出来的追问会被截断", "referencePoints": []},
+                        ],
+                    },
+                    {
+                        "question": "锁过期了业务还没执行完怎么办？",
+                        "followUps": ["看门狗续期是怎么实现的？"],
+                    },
+                ]
+            }
+
+        questions = generate_interview_questions(self.db, session.id, ai_chat=fake_ai_chat)
+
+        self.assertIn("恰好 1 个追问", prompts[0])
+        self.assertEqual(
+            [question.question for question in questions],
+            [
+                "分布式锁为什么会误删？",
+                "Lua 脚本为什么能保证原子性？",
+                "锁过期了业务还没执行完怎么办？",
+                "看门狗续期是怎么实现的？",
+            ],
+        )
+        self.assertEqual([question.sort_order for question in questions], [0, 1, 2, 3])
+        self.assertEqual([question.is_follow_up for question in questions], [False, True, False, True])
+        self.assertEqual(questions[1].parent_question_id, questions[0].id)
+        self.assertEqual(questions[3].parent_question_id, questions[2].id)
+        self.assertEqual(questions[1].category, "Redis 锁 · 追问")
+        self.assertEqual(questions[1].reference_points_json, ["单线程执行"])
+        self.assertEqual(questions[3].reference_points_json, [])
+
+    def test_generate_questions_without_follow_ups_ignores_returned_follow_ups(self):
+        session = self._create_analyzed_session()
+
+        def fake_ai_chat(_system_prompt, user_prompt):
+            self.assertIn("不需要追问", user_prompt)
+            return {"questions": [{"question": "介绍一个项目。", "followUps": ["追问一"]}]}
+
+        questions = generate_interview_questions(self.db, session.id, ai_chat=fake_ai_chat)
+
+        self.assertEqual(len(questions), 1)
+        self.assertFalse(questions[0].is_follow_up)
+
+    def test_local_fallback_generates_follow_ups(self):
+        resume = Resume(
+            id="resume-follow-up",
+            file_name="resume.pdf",
+            file_path="storage/resumes/resume.pdf",
+            file_size=123,
+            content_text="候选人有 FastAPI 项目经验。",
+            status="analyzed",
+        )
+        self.db.add_all([
+            resume,
+            ResumeAnalysis(id="analysis-follow-up", resume_id=resume.id, overall_score=80, result_json={"summary": "经验完整"}),
+        ])
+        self.db.commit()
+        session = create_interview_session(
+            self.db,
+            InterviewCreate(resume_id=resume.id, question_count=2, follow_up_count=2),
+        )
+        original_env = settings.app_env
+        settings.app_env = "development"
+        self.addCleanup(lambda: setattr(settings, "app_env", original_env))
+
+        def failing_ai_chat(_system_prompt, _user_prompt):
+            raise RuntimeError("Arrearage")
+
+        questions = generate_interview_questions(self.db, session.id, ai_chat=failing_ai_chat)
+
+        self.assertEqual(len(questions), 6)
+        self.assertEqual([question.is_follow_up for question in questions], [False, True, True, False, True, True])
+        self.assertEqual([question.sort_order for question in questions], list(range(6)))
+        self.assertEqual(questions[2].parent_question_id, questions[0].id)
+
+    def test_session_finishes_only_after_follow_ups_are_answered(self):
+        knowledge_base = self._create_knowledge_base("Redis 笔记", ["Redis 是内存数据库，读写速度快，单线程配合 IO 多路复用，适合做缓存和计数器。"])
+        session = create_interview_session(
+            self.db,
+            InterviewCreate(knowledge_base_ids=[knowledge_base.id], question_count=1, follow_up_count=1),
+        )
+        generate_interview_questions(
+            self.db,
+            session.id,
+            ai_chat=lambda *_args: {"questions": [{"question": "Redis 为什么快？", "followUps": ["单线程为什么不慢？"]}]},
+        )
+
+        def fake_evaluation(_system_prompt, _user_prompt):
+            return {"score": 80, "feedback": "不错", "rubricScores": {}, "strengths": [], "weaknesses": []}
+
+        detail = get_interview_session(self.db, session.id)
+        self.assertEqual(detail.follow_up_count, 1)
+        evaluate_interview_answer(
+            self.db, session.id, InterviewAnswerCreate(question_id=detail.questions[0].id, answer_text="内存操作"), ai_chat=fake_evaluation
+        )
+        self.assertEqual(get_interview_session(self.db, session.id).status, "answering")
+
+        evaluate_interview_answer(
+            self.db, session.id, InterviewAnswerCreate(question_id=detail.questions[1].id, answer_text="IO 多路复用"), ai_chat=fake_evaluation
+        )
+        finished = get_interview_session(self.db, session.id)
+        report = get_interview_report(
+            self.db,
+            session.id,
+            ai_chat=lambda *_args: {"strengths": ["回答准确"], "weaknesses": ["缺少原理"], "practiceTopics": ["Redis 原理"]},
+        )
+
+        self.assertEqual(finished.status, "finished")
+        self.assertEqual(report.question_count, 2)
+        self.assertEqual([review.is_follow_up for review in report.question_reviews], [False, True])
+
+    def test_create_session_validates_question_and_follow_up_counts(self):
+        with self.assertRaises(ValidationError):
+            InterviewCreate(knowledge_base_ids=["kb"], question_count=21)
+        with self.assertRaises(ValidationError):
+            InterviewCreate(knowledge_base_ids=["kb"], follow_up_count=4)
+        self.assertEqual(InterviewCreate(knowledge_base_ids=["kb"], question_count=12).question_count, 12)
+
+    def test_evaluate_answer_uses_weighted_dimension_score_instead_of_model_total(self):
+        session = self._create_analyzed_session()
+        question = add_interview_questions(
+            self.db,
+            session.id,
+            [InterviewQuestionCreate(question="介绍一个项目。", sort_order=0)],
+        )[0]
+
+        def fake_ai_chat(_system_prompt, _user_prompt):
+            return {
+                "score": 92,
+                "feedback": "还行",
+                "rubricScores": {
+                    "relevance": 90,
+                    "structure": 80,
+                    "technicalDepth": 70,
+                    "projectSpecificity": 60,
+                    "measurableOutcome": 50,
+                },
+            }
+
+        answer = evaluate_interview_answer(
+            self.db, session.id, InterviewAnswerCreate(question_id=question.id, answer_text="回答"), ai_chat=fake_ai_chat
+        )
+
+        # 90*.25 + 80*.15 + 70*.25 + 60*.20 + 50*.15 = 71.5
+        self.assertEqual(answer.score, 72)
+
+    def test_knowledge_interview_is_scored_with_knowledge_rubric(self):
+        knowledge_base = self._create_knowledge_base("Redis 笔记", ["Redis 是内存数据库，单线程配合 IO 多路复用，读写非常快。"])
+        session = create_interview_session(self.db, InterviewCreate(knowledge_base_ids=[knowledge_base.id]))
+        question = add_interview_questions(
+            self.db,
+            session.id,
+            [InterviewQuestionCreate(question="Redis 为什么快？", sort_order=0)],
+        )[0]
+        prompts: list[str] = []
+
+        def fake_ai_chat(_system_prompt, user_prompt):
+            prompts.append(user_prompt)
+            return {
+                "feedback": "准确",
+                "rubricScores": {
+                    "relevance": 90,
+                    "accuracy": 80,
+                    "principle_depth": 70,
+                    "technicalDepth": 60,
+                    "structure": 50,
+                },
+            }
+
+        answer = evaluate_interview_answer(
+            self.db, session.id, InterviewAnswerCreate(question_id=question.id, answer_text="内存操作"), ai_chat=fake_ai_chat
+        )
+
+        self.assertIn("accuracy（准确性）", prompts[0])
+        self.assertIn("principleDepth（原理深度）", prompts[0])
+        self.assertNotIn("projectSpecificity", prompts[0])
+        self.assertEqual(answer.rubric_scores_json["principleDepth"], 70)
+        # 90*.20 + 80*.30 + 70*.20 + 60*.15 + 50*.15 = 72.5
+        self.assertEqual(answer.score, 72)
+
+    def test_knowledge_interview_local_fallback_uses_knowledge_rubric(self):
+        knowledge_base = self._create_knowledge_base("Redis 笔记", ["Redis 是内存数据库，单线程配合 IO 多路复用，读写非常快。"])
+        session = create_interview_session(self.db, InterviewCreate(knowledge_base_ids=[knowledge_base.id]))
+        question = add_interview_questions(
+            self.db,
+            session.id,
+            [InterviewQuestionCreate(question="Redis 为什么快？", reference_points_json=["内存", "多路复用"], sort_order=0)],
+        )[0]
+        original_env = settings.app_env
+        settings.app_env = "development"
+        self.addCleanup(lambda: setattr(settings, "app_env", original_env))
+
+        def failing_ai_chat(_system_prompt, _user_prompt):
+            raise RuntimeError("down")
+
+        answer = evaluate_interview_answer(
+            self.db,
+            session.id,
+            InterviewAnswerCreate(question_id=question.id, answer_text="因为是内存操作，并且用了 IO 多路复用。"),
+            ai_chat=failing_ai_chat,
+        )
+
+        self.assertEqual(
+            set(answer.rubric_scores_json), {"relevance", "accuracy", "principleDepth", "technicalDepth", "structure"}
+        )
+        self.assertIsNotNone(answer.score)
+
+    def test_report_uses_ai_summary_and_rebuilds_reports_from_older_versions(self):
+        session = self._create_analyzed_session()
+        questions = add_interview_questions(
+            self.db,
+            session.id,
+            [
+                InterviewQuestionCreate(question=f"第 {index} 题", sort_order=index)
+                for index in range(3)
+            ],
+        )
+        for question in questions:
+            self.db.add(
+                InterviewAnswer(
+                    session_id=session.id,
+                    question_id=question.id,
+                    answer_text="回答",
+                    score=80,
+                    strengths_json=[f"{question.question}优点A", f"{question.question}优点B"],
+                    weaknesses_json=[f"{question.question}不足A", f"{question.question}不足B"],
+                )
+            )
+        # A report cached by the previous format: every point from every question, no version.
+        self.db.add(
+            InterviewReport(
+                session_id=session.id,
+                overall_score=80,
+                report_json={"overallScore": 80, "strengths": ["旧"] * 6, "weaknesses": ["旧"] * 6},
+            )
+        )
+        self.db.commit()
+        prompts: list[str] = []
+
+        def fake_ai_chat(_system_prompt, user_prompt):
+            prompts.append(user_prompt)
+            return {
+                "strengths": ["表达清晰", "表达清晰", "覆盖全面"],
+                "weaknesses": ["缺少原理"],
+                "practiceTopics": ["底层原理", "边界条件"],
+            }
+
+        report = get_interview_report(self.db, session.id, ai_chat=fake_ai_chat)
+
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("第 0 题优点A", prompts[0])
+        self.assertEqual(report.strengths, ["表达清晰", "覆盖全面"])
+        self.assertEqual(report.weaknesses, ["缺少原理"])
+        self.assertEqual(report.practice_topics, ["底层原理", "边界条件"])
+        # Per-question detail is still available in the reviews.
+        self.assertEqual(report.question_reviews[0].strengths, ["第 0 题优点A", "第 0 题优点B"])
+        self.assertEqual(self.db.query(InterviewReport).filter(InterviewReport.session_id == session.id).count(), 1)
+
+    def test_report_fallback_summary_takes_first_point_per_question(self):
+        session = self._create_analyzed_session()
+        questions = add_interview_questions(
+            self.db,
+            session.id,
+            [InterviewQuestionCreate(question=f"第 {index} 题", sort_order=index) for index in range(7)],
+        )
+        for question in questions:
+            self.db.add(
+                InterviewAnswer(
+                    session_id=session.id,
+                    question_id=question.id,
+                    answer_text="回答",
+                    score=80,
+                    strengths_json=[f"{question.question}优点", "通用优点"],
+                    weaknesses_json=[f"{question.question}不足"],
+                )
+            )
+        self.db.commit()
+
+        with self.assertLogs("app.modules.interview.service", level="ERROR"):
+            report = get_interview_report(
+                self.db, session.id, ai_chat=lambda *_args: (_ for _ in ()).throw(RuntimeError("down"))
+            )
+
+        self.assertEqual(report.strengths, [f"第 {index} 题优点" for index in range(5)])
+        self.assertEqual(len(report.weaknesses), 5)
+
     def test_app_registers_interview_routes(self):
         from app.main import app
 
@@ -575,6 +1011,36 @@ class InterviewServiceTest(unittest.TestCase):
         self.assertIn("/api/interviews/{session_id}/messages", paths)
         self.assertIn("/api/interviews/{session_id}/finish", paths)
         self.assertIn("/api/interviews/{session_id}/report", paths)
+
+    def _create_knowledge_base(
+        self,
+        name: str,
+        chunk_contents: list[str],
+        status: str = "parsed",
+        questions: list[str | None] | None = None,
+    ) -> KnowledgeBase:
+        knowledge_base = KnowledgeBase(
+            id=str(uuid4()),
+            name=name,
+            file_name=f"{name}.md",
+            file_path=f"storage/knowledge/{name}.md",
+            file_size=100,
+            status=status,
+            embedding_status="succeeded" if status == "parsed" else "pending",
+        )
+        self.db.add(knowledge_base)
+        for index, content in enumerate(chunk_contents):
+            question = questions[index] if questions else None
+            self.db.add(
+                DocumentChunk(
+                    document_id=knowledge_base.id,
+                    chunk_index=index,
+                    content=content,
+                    metadata_json={"question": question} if question else {},
+                )
+            )
+        self.db.commit()
+        return knowledge_base
 
     def _create_analyzed_session(self):
         resume = Resume(

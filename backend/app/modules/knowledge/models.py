@@ -12,47 +12,31 @@ def get_utc_now():
 
 
 class KnowledgeBase(Base):
+    """One uploaded file is one knowledge base; bases are grouped by an optional category."""
+
     __tablename__ = "knowledge_bases"
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    name = Column(String(120), nullable=False)
-    description = Column(Text, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=get_utc_now)
-    updated_at = Column(DateTime(timezone=True), default=get_utc_now, onupdate=get_utc_now)
-
-    documents = relationship(
-        "KnowledgeDocument",
-        back_populates="knowledge_base",
-        cascade="all, delete-orphan",
-    )
-
-
-class KnowledgeDocument(Base):
-    __tablename__ = "knowledge_documents"
-
-    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    knowledge_base_id = Column(
-        String(36),
-        ForeignKey("knowledge_bases.id", ondelete="CASCADE"),
-        nullable=False,
-    )
+    name = Column(String(255), nullable=False)
+    category = Column(String(100), nullable=True, index=True)
     file_name = Column(String(255), nullable=False)
     file_path = Column(String(512), nullable=False)
     file_size = Column(Integer, nullable=False, default=0)
+    file_hash = Column(String(64), nullable=True, unique=True)
     status = Column(String(50), nullable=False, default="uploaded")
     embedding_status = Column(String(50), nullable=False, default="pending")
     embedding_error = Column(Text, nullable=True)
     embedding_retry_count = Column(Integer, nullable=False, default=0)
     embedding_dimension = Column(Integer, nullable=True)
     last_embedded_at = Column(DateTime(timezone=True), nullable=True)
+    question_count = Column(Integer, nullable=False, default=0)
     content_text = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), default=get_utc_now)
     updated_at = Column(DateTime(timezone=True), default=get_utc_now, onupdate=get_utc_now)
 
-    knowledge_base = relationship("KnowledgeBase", back_populates="documents")
     chunks = relationship(
         "DocumentChunk",
-        back_populates="document",
+        back_populates="knowledge_base",
         cascade="all, delete-orphan",
     )
 
@@ -63,7 +47,7 @@ class DocumentChunk(Base):
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     document_id = Column(
         String(36),
-        ForeignKey("knowledge_documents.id", ondelete="CASCADE"),
+        ForeignKey("knowledge_bases.id", ondelete="CASCADE"),
         nullable=False,
     )
     chunk_index = Column(Integer, nullable=False)
@@ -72,18 +56,15 @@ class DocumentChunk(Base):
     metadata_json = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), default=get_utc_now)
 
-    document = relationship("KnowledgeDocument", back_populates="chunks")
+    knowledge_base = relationship("KnowledgeBase", back_populates="chunks")
 
 
 class RagConversation(Base):
     __tablename__ = "rag_conversations"
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    knowledge_base_id = Column(
-        String(36),
-        ForeignKey("knowledge_bases.id", ondelete="CASCADE"),
-        nullable=False,
-    )
+    # IDs of the knowledge bases searched in this conversation
+    knowledge_base_ids = Column(JSON, nullable=False, default=list)
     title = Column(String(200), nullable=True)
     created_at = Column(DateTime(timezone=True), default=get_utc_now)
     updated_at = Column(DateTime(timezone=True), default=get_utc_now, onupdate=get_utc_now)

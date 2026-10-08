@@ -1,16 +1,8 @@
+/** One uploaded file is one knowledge base; knowledge bases are grouped by an optional category. */
 export interface KnowledgeBase {
   id: string
   name: string
-  description: string | null
-  document_count: number
-  chunk_count: number
-  created_at: string
-  updated_at: string
-}
-
-export interface KnowledgeDocument {
-  id: string
-  knowledge_base_id: string
+  category: string | null
   file_name: string
   file_path: string
   file_size: number
@@ -21,8 +13,15 @@ export interface KnowledgeDocument {
   embedding_dimension: number | null
   last_embedded_at: string | null
   chunk_count: number
+  question_count: number
   created_at: string
   updated_at: string
+}
+
+export interface KnowledgeBaseUploadResult {
+  knowledge_base: KnowledgeBase
+  /** True when the same file content already existed; the existing knowledge base is returned. */
+  duplicate: boolean
 }
 
 export interface RagSource {
@@ -52,7 +51,7 @@ export interface RagAnswerJson {
 
 export interface RagChatResult {
   conversation_id: string
-  knowledge_base_id: string
+  knowledge_base_ids: string[]
   question: string
   answer: string
   answer_json?: RagAnswerJson | null

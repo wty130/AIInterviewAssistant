@@ -14,7 +14,7 @@ from app.core.config import settings
 from app.core.database import Base
 from app.modules.resume.models import Resume, ResumeAnalysis
 from app.modules.interview.models import InterviewAnswer, InterviewQuestion, InterviewReport, InterviewSession
-from app.modules.knowledge.models import DocumentChunk, KnowledgeBase, KnowledgeDocument, RagConversation, RagMessage
+from app.modules.knowledge.models import DocumentChunk, KnowledgeBase, RagConversation, RagMessage
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

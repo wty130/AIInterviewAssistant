@@ -1,4 +1,4 @@
-import type { KnowledgeBase, KnowledgeDocument, RagChatResult } from '../types/knowledge'
+import type { KnowledgeBase, KnowledgeBaseUploadResult, RagChatResult } from '../types/knowledge'
 
 interface ApiResponse<T> {
   code: number
@@ -12,19 +12,68 @@ interface ApiErrorResponse {
   detail?: string | Array<{ msg?: string }>
 }
 
-interface KnowledgeDocumentDownload {
+interface KnowledgeBaseDownload {
   blob: Blob
   filename: string
 }
 
+interface RagChatPayload {
+  knowledge_base_ids: string[]
+  conversation_id?: string
+  question: string
+}
+
 const API_URL = '/api'
 
-export async function createKnowledgeBase(payload: {
-  name: string
-  description?: string
-}): Promise<KnowledgeBase> {
-  const response = await fetch(`${API_URL}/knowledge-bases`, {
+export async function listKnowledgeBases(signal?: AbortSignal): Promise<KnowledgeBase[]> {
+  const response = await fetch(`${API_URL}/knowledge-bases`, { signal })
+
+  const result = (await response.json().catch(() => null)) as
+    | ApiResponse<KnowledgeBase[]>
+    | ApiErrorResponse
+    | null
+
+  if (!response.ok || !isApiSuccess(result) || !Array.isArray(result.data)) {
+    throw new Error(resolveKnowledgeError(result))
+  }
+
+  return result.data
+}
+
+
+export async function uploadKnowledgeBase(
+  file: File,
+  options: { name?: string; category?: string } = {},
+): Promise<KnowledgeBaseUploadResult> {
+  const formData = new FormData()
+  formData.append('file', file)
+  if (options.name?.trim()) formData.append('name', options.name.trim())
+  if (options.category?.trim()) formData.append('category', options.category.trim())
+
+  const response = await fetch(`${API_URL}/knowledge-bases/upload`, {
     method: 'POST',
+    body: formData,
+  })
+
+  const result = (await response.json().catch(() => null)) as
+    | ApiResponse<KnowledgeBaseUploadResult>
+    | ApiErrorResponse
+    | null
+
+  if (!response.ok || !isApiSuccess(result)) {
+    throw new Error(resolveKnowledgeError(result))
+  }
+
+  return result.data
+}
+
+/** `category: ''` clears the category. Omitted fields are left unchanged. */
+export async function updateKnowledgeBase(
+  knowledgeBaseId: string,
+  payload: { name?: string; category?: string },
+): Promise<KnowledgeBase> {
+  const response = await fetch(`${API_URL}/knowledge-bases/${knowledgeBaseId}`, {
+    method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   })
@@ -41,65 +90,8 @@ export async function createKnowledgeBase(payload: {
   return result.data
 }
 
-export async function listKnowledgeBases(): Promise<KnowledgeBase[]> {
-  const response = await fetch(`${API_URL}/knowledge-bases`)
-
-  const result = (await response.json().catch(() => null)) as
-    | ApiResponse<KnowledgeBase[]>
-    | ApiErrorResponse
-    | null
-
-  if (!response.ok || !isApiSuccess(result) || !Array.isArray(result.data)) {
-    throw new Error(resolveKnowledgeError(result))
-  }
-
-  return result.data
-}
-
-export async function uploadKnowledgeDocument(
-  knowledgeBaseId: string,
-  file: File,
-): Promise<KnowledgeDocument> {
-  const formData = new FormData()
-  formData.append('file', file)
-
-  const response = await fetch(`${API_URL}/knowledge-bases/${knowledgeBaseId}/documents`, {
-    method: 'POST',
-    body: formData,
-  })
-
-  const result = (await response.json().catch(() => null)) as
-    | ApiResponse<KnowledgeDocument>
-    | ApiErrorResponse
-    | null
-
-  if (!response.ok || !isApiSuccess(result)) {
-    throw new Error(resolveKnowledgeError(result))
-  }
-
-  return result.data
-}
-
-export async function listKnowledgeDocuments(
-  knowledgeBaseId: string,
-  signal?: AbortSignal,
-): Promise<KnowledgeDocument[]> {
-  const response = await fetch(`${API_URL}/knowledge-bases/${knowledgeBaseId}/documents`, { signal })
-
-  const result = (await response.json().catch(() => null)) as
-    | ApiResponse<KnowledgeDocument[]>
-    | ApiErrorResponse
-    | null
-
-  if (!response.ok || !isApiSuccess(result) || !Array.isArray(result.data)) {
-    throw new Error(resolveKnowledgeError(result))
-  }
-
-  return result.data
-}
-
-export async function downloadKnowledgeDocument(documentId: string): Promise<KnowledgeDocumentDownload> {
-  const response = await fetch(`${API_URL}/knowledge-documents/${documentId}/download`)
+export async function downloadKnowledgeBase(knowledgeBaseId: string): Promise<KnowledgeBaseDownload> {
+  const response = await fetch(`${API_URL}/knowledge-bases/${knowledgeBaseId}/download`)
 
   if (!response.ok) {
     const result = (await response.json().catch(() => null)) as ApiErrorResponse | null
@@ -112,8 +104,8 @@ export async function downloadKnowledgeDocument(documentId: string): Promise<Kno
   }
 }
 
-export async function deleteKnowledgeDocument(documentId: string): Promise<void> {
-  const response = await fetch(`${API_URL}/knowledge-documents/${documentId}`, {
+export async function deleteKnowledgeBase(knowledgeBaseId: string): Promise<void> {
+  const response = await fetch(`${API_URL}/knowledge-bases/${knowledgeBaseId}`, {
     method: 'DELETE',
   })
 
@@ -124,13 +116,13 @@ export async function deleteKnowledgeDocument(documentId: string): Promise<void>
   }
 }
 
-export async function reindexKnowledgeDocument(documentId: string): Promise<KnowledgeDocument> {
-  const response = await fetch(`${API_URL}/knowledge-documents/${documentId}/reindex`, {
+export async function reindexKnowledgeBase(knowledgeBaseId: string): Promise<KnowledgeBase> {
+  const response = await fetch(`${API_URL}/knowledge-bases/${knowledgeBaseId}/reindex`, {
     method: 'POST',
   })
 
   const result = (await response.json().catch(() => null)) as
-    | ApiResponse<KnowledgeDocument>
+    | ApiResponse<KnowledgeBase>
     | ApiErrorResponse
     | null
 
@@ -141,12 +133,7 @@ export async function reindexKnowledgeDocument(documentId: string): Promise<Know
   return result.data
 }
 
-export async function chatWithKnowledgeBase(payload: {
-  knowledge_base_id: string
-  conversation_id?: string
-  question: string
-  document_ids?: string[]
-}): Promise<RagChatResult> {
+export async function chatWithKnowledgeBase(payload: RagChatPayload): Promise<RagChatResult> {
   const response = await fetch(`${API_URL}/rag/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -166,12 +153,7 @@ export async function chatWithKnowledgeBase(payload: {
 }
 
 export async function chatWithKnowledgeBaseStream(
-  payload: {
-    knowledge_base_id: string
-    conversation_id?: string
-    question: string
-    document_ids?: string[]
-  },
+  payload: RagChatPayload,
   handlers: {
     onToken?: (chunk: string) => void
     onMeta?: (meta: {
@@ -312,7 +294,7 @@ function resolveKnowledgeError(result: ApiResponse<unknown> | ApiErrorResponse |
 
 function resolveDownloadFilename(contentDisposition: string | null): string {
   if (!contentDisposition) {
-    return 'knowledge-document'
+    return 'knowledge-base'
   }
 
   const encodedMatch = contentDisposition.match(/filename\*=UTF-8''([^;]+)/i)
@@ -325,5 +307,5 @@ function resolveDownloadFilename(contentDisposition: string | null): string {
   }
 
   const fallbackMatch = contentDisposition.match(/filename="([^"]+)"/i)
-  return fallbackMatch?.[1] || 'knowledge-document'
+  return fallbackMatch?.[1] || 'knowledge-base'
 }
