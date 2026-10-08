@@ -4,6 +4,7 @@ import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined'
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome'
 import AssessmentIcon from '@mui/icons-material/Assessment'
 import RecordVoiceOverIcon from '@mui/icons-material/RecordVoiceOver'
+import ReplayRoundedIcon from '@mui/icons-material/ReplayRounded'
 import { Box, Chip, IconButton, LinearProgress, TableCell, TableRow, Typography, Button } from '@mui/material'
 import type { Resume, ResumeStatus } from '../types/resume'
 import { getScoreTone } from '../utils/resume'
@@ -73,6 +74,11 @@ export function ResumeRow({ resume, isDeleting, onRemove, onAnalyze, onViewAnaly
           {resume.status === 'parsed' && onAnalyze && (
             <Button size="small" variant="outlined" startIcon={<AutoAwesomeIcon />} sx={{ whiteSpace: 'nowrap', minWidth: 'max-content' }} onClick={() => onAnalyze(resume.id)}>
               AI 分析
+            </Button>
+          )}
+          {resume.status === 'failed' && onAnalyze && (
+            <Button size="small" variant="outlined" color="error" startIcon={<ReplayRoundedIcon />} sx={{ whiteSpace: 'nowrap', minWidth: 'max-content', borderRadius: 2 }} onClick={() => onAnalyze(resume.id)}>
+              重新分析
             </Button>
           )}
           {resume.status === 'analyzed' && onViewAnalysis && (
