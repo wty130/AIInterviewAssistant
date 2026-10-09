@@ -1,14 +1,10 @@
-from datetime import datetime, timezone
 import uuid
 
-from sqlalchemy import Column, String, Integer, DateTime, Text, JSON, ForeignKey
+from sqlalchemy import JSON, Column, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import relationship
 
+from app.common.utils import utc_now
 from app.core.database import Base
-
-
-def get_utc_now():
-    return datetime.now(timezone.utc)
 
 
 class Resume(Base):
@@ -21,8 +17,10 @@ class Resume(Base):
     file_hash = Column(String(64), nullable=True)
     content_text = Column(Text, nullable=True)
     status = Column(String(50), nullable=False, default="uploaded")
-    created_at = Column(DateTime(timezone=True), default=get_utc_now)
-    updated_at = Column(DateTime(timezone=True), default=get_utc_now, onupdate=get_utc_now)
+    # Attempts made by the current background analysis run (retried up to a fixed limit).
+    analysis_attempts = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
     analyses = relationship("ResumeAnalysis", back_populates="resume", cascade="all, delete-orphan")
 
@@ -37,6 +35,6 @@ class ResumeAnalysis(Base):
     raw_ai_result = Column(Text, nullable=True)
     usage_json = Column(JSON, nullable=True)
     error_message = Column(Text, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=get_utc_now)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
 
     resume = relationship("Resume", back_populates="analyses")

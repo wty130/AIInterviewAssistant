@@ -157,7 +157,9 @@
   background: #f2f5f8;
 }
 
-.status-pill.parsing {
+.status-pill.parsing,
+.status-pill.queued,
+.status-pill.analyzing {
   color: #635bff;
   background: #eef0ff;
 }

@@ -2,8 +2,10 @@ import json
 import logging
 import re
 from functools import lru_cache
-from typing import Callable, Any
+from typing import Any
+
 from openai import OpenAI
+
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -220,72 +222,33 @@ def _clean_query_list(value: Any, limit: int) -> list[str]:
     return queries
 
 
-def analyze_resume_text(text: str) -> dict:
+def analyze_resume_text(text: str) -> tuple[dict, dict | None]:
     """
-    Call the DashScope/OpenAI API to analyze the resume text.
-    Returns a dictionary parsed from the JSON response.
+    Analyze resume text with the configured model (falling back to backup models).
+    Returns the parsed JSON result and the token usage, if reported.
     """
-    from app.modules.ai.prompts import RESUME_ANALYSIS_SYSTEM_PROMPT, RESUME_ANALYSIS_USER_PROMPT
     from datetime import datetime
-    
-    client = get_ai_client()
-    current_date = datetime.now().strftime("%Y-%m-%d")
-    
-    try:
-        response = client.chat.completions.create(
-            model=settings.dashscope_model,
-            messages=[
-                {"role": "system", "content": RESUME_ANALYSIS_SYSTEM_PROMPT},
-                {"role": "user", "content": RESUME_ANALYSIS_USER_PROMPT.format(current_date=current_date, resume_text=text)},
-            ],
-            response_format={"type": "json_object"},
-            temperature=0.3,
-            timeout=settings.ai_request_timeout_seconds,
-            extra_body={"enable_thinking": settings.dashscope_enable_thinking},
-        )
-        
-        content = response.choices[0].message.content
-        if not content:
-            raise ValueError("Empty response from AI model")
-            
-        json_str = extract_json(content)
-        return json.loads(json_str)
-        
-    except Exception as e:
-        raise RuntimeError(f"AI analysis failed: {str(e)}\nRaw Output: {content if 'content' in locals() else 'None'}")
 
-def analyze_resume_stream(text: str, on_usage: Callable[[dict], None] | None = None):
-    """
-    Call the DashScope/OpenAI API to analyze the resume text and stream the response.
-    Yields chunks of text.
-    """
     from app.modules.ai.prompts import RESUME_ANALYSIS_SYSTEM_PROMPT, RESUME_ANALYSIS_USER_PROMPT
-    from datetime import datetime
-    
-    client = get_ai_client()
+
     current_date = datetime.now().strftime("%Y-%m-%d")
-    
+    response = _chat_completion_with_model_fallback(
+        messages=[
+            {"role": "system", "content": RESUME_ANALYSIS_SYSTEM_PROMPT},
+            {"role": "user", "content": RESUME_ANALYSIS_USER_PROMPT.format(current_date=current_date, resume_text=text)},
+        ],
+        response_format={"type": "json_object"},
+        temperature=0.3,
+        timeout=settings.ai_request_timeout_seconds,
+        extra_body={"enable_thinking": settings.dashscope_enable_thinking},
+    )
+    content = response.choices[0].message.content
+    if not content:
+        raise ValueError("Empty response from AI model")
     try:
-        response = client.chat.completions.create(
-            model=settings.dashscope_model,
-            messages=[
-                {"role": "system", "content": RESUME_ANALYSIS_SYSTEM_PROMPT},
-                {"role": "user", "content": RESUME_ANALYSIS_USER_PROMPT.format(current_date=current_date, resume_text=text)},
-            ],
-            response_format={"type": "json_object"},
-            temperature=0.3,
-            stream=True,
-            stream_options={"include_usage": True},
-            timeout=settings.ai_request_timeout_seconds,
-            extra_body={"enable_thinking": settings.dashscope_enable_thinking},
-        )
-        
-        for chunk in response:
-            usage = normalize_usage(getattr(chunk, "usage", None))
-            if usage and on_usage:
-                on_usage(usage)
-            if len(chunk.choices) > 0 and chunk.choices[0].delta.content:
-                yield chunk.choices[0].delta.content
-                
-    except Exception as e:
-        yield f"\n\n[ERROR: {str(e)}]"
+        result = json.loads(extract_json(content))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"AI 返回的分析结果不是有效的 JSON: {content[:200]}") from exc
+    if not isinstance(result, dict):
+        raise ValueError("AI 返回的分析结果格式不正确")
+    return result, normalize_usage(getattr(response, "usage", None))

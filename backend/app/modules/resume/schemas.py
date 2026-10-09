@@ -1,9 +1,10 @@
 from datetime import datetime
-from typing import Literal, Optional, Any
+from typing import Literal, Optional
 
 from pydantic import BaseModel
 
-ResumeStatus = Literal["uploaded", "parsing", "parsed", "analyzing", "analyzed", "failed"]
+# queued: waiting for the background analysis; parsed: parsed but never queued (analysis started manually).
+ResumeStatus = Literal["uploaded", "parsing", "parsed", "queued", "analyzing", "analyzed", "failed"]
 
 class ResumeOut(BaseModel):
     id: str
@@ -13,11 +14,11 @@ class ResumeOut(BaseModel):
     status: ResumeStatus
     created_at: datetime
     overall_score: Optional[int] = None
+    analysis_attempts: int = 0
+    analysis_error: Optional[str] = None
 
-class ResumeAnalysisOut(BaseModel):
-    id: str
-    resume_id: str
-    overall_score: Optional[int] = None
-    result_json: Optional[Any] = None
-    error_message: Optional[str] = None
-    created_at: datetime
+
+class ResumeUploadOut(BaseModel):
+    resume: ResumeOut
+    # True when a resume with identical content already exists; that resume is returned instead.
+    duplicate: bool = False

@@ -5,7 +5,7 @@ import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome'
 import AssessmentIcon from '@mui/icons-material/Assessment'
 import RecordVoiceOverIcon from '@mui/icons-material/RecordVoiceOver'
 import ReplayRoundedIcon from '@mui/icons-material/ReplayRounded'
-import { Box, Chip, IconButton, LinearProgress, TableCell, TableRow, Typography, Button } from '@mui/material'
+import { Box, Chip, CircularProgress, IconButton, LinearProgress, TableCell, TableRow, Tooltip, Typography, Button } from '@mui/material'
 import type { Resume, ResumeStatus } from '../types/resume'
 import { getScoreTone } from '../utils/resume'
 
@@ -13,6 +13,7 @@ const statusLabels: Record<ResumeStatus, string> = {
   uploaded: '已上传',
   parsing: '解析中',
   parsed: '待分析',
+  queued: '排队中',
   analyzing: '分析中',
   analyzed: '已分析',
   failed: '失败',
@@ -30,6 +31,11 @@ interface ResumeRowProps {
 export function ResumeRow({ resume, isDeleting, onRemove, onAnalyze, onViewAnalysis, onStartInterview }: ResumeRowProps) {
   const tone = resume.score === null ? null : getScoreTone(resume.score)
   const isCompleted = resume.status === 'analyzed'
+  const isPending = resume.status === 'queued' || resume.status === 'analyzing'
+  const statusLabel =
+    resume.status === 'analyzing' && resume.analysisAttempts > 1
+      ? `分析中（第 ${resume.analysisAttempts} 次）`
+      : statusLabels[resume.status]
 
   return (
     <TableRow className="resume-row">
@@ -63,11 +69,22 @@ export function ResumeRow({ resume, isDeleting, onRemove, onAnalyze, onViewAnaly
         )}
       </TableCell>
       <TableCell>
-        <Chip
-          className={`status-pill ${resume.status}`}
-          icon={isCompleted ? <CheckCircleOutlineRoundedIcon /> : undefined}
-          label={statusLabels[resume.status]}
-        />
+        <Tooltip
+          title={resume.status === 'failed' && resume.analysisError ? `已自动重试仍失败：${resume.analysisError}` : ''}
+          disableHoverListener={resume.status !== 'failed' || !resume.analysisError}
+        >
+          <Chip
+            className={`status-pill ${resume.status}`}
+            icon={
+              isCompleted ? (
+                <CheckCircleOutlineRoundedIcon />
+              ) : isPending ? (
+                <CircularProgress size={12} color="inherit" />
+              ) : undefined
+            }
+            label={statusLabel}
+          />
+        </Tooltip>
       </TableCell>
       <TableCell align="right">
         <Box className="row-actions" sx={{ display: 'flex', gap: 1, alignItems: 'center', justifyContent: 'flex-end' }}>

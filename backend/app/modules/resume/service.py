@@ -1,16 +1,16 @@
-import re
 import hashlib
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from fastapi import HTTPException, UploadFile, status
+from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.common.utils import safe_file_name
 from app.core.config import settings
-from app.modules.resume.schemas import ResumeOut
 from app.modules.resume.models import Resume, ResumeAnalysis
-from app.modules.resume.parser import parse_resume_file
+from app.modules.resume.parser import parse_resume_file, validate_document_content
+from app.modules.resume.schemas import ResumeOut, ResumeUploadOut
 
 ALLOWED_EXTENSIONS = {".pdf", ".doc", ".docx", ".txt"}
 
@@ -19,19 +19,26 @@ def list_resumes(db: Session) -> list[ResumeOut]:
     resumes = db.query(Resume).order_by(Resume.created_at.desc()).all()
     resume_ids = [resume.id for resume in resumes]
     scores_by_resume_id = _get_latest_analysis_scores(db, resume_ids)
+    errors_by_resume_id = _get_analysis_errors(db, [resume.id for resume in resumes if resume.status == "failed"])
 
     return [
-        ResumeOut(
-            id=r.id,
-            file_name=r.file_name,
-            file_path=r.file_path,
-            file_size=r.file_size,
-            status=r.status,
-            created_at=r.created_at,
-            overall_score=scores_by_resume_id.get(r.id),
-        )
-        for r in resumes
+        resume_to_out(resume, scores_by_resume_id.get(resume.id), errors_by_resume_id.get(resume.id))
+        for resume in resumes
     ]
+
+
+def resume_to_out(resume: Resume, overall_score: int | None = None, analysis_error: str | None = None) -> ResumeOut:
+    return ResumeOut(
+        id=resume.id,
+        file_name=resume.file_name,
+        file_path=resume.file_path,
+        file_size=resume.file_size,
+        status=resume.status,
+        created_at=resume.created_at,
+        overall_score=overall_score,
+        analysis_attempts=resume.analysis_attempts or 0,
+        analysis_error=analysis_error,
+    )
 
 
 def get_resume(db: Session, resume_id: str) -> dict:
@@ -67,8 +74,9 @@ def delete_resume(db: Session, resume_id: str) -> None:
     db.commit()
 
 
-async def save_resume(db: Session, file: UploadFile) -> ResumeOut:
-    original_name = Path(file.filename or "").name
+def save_resume(db: Session, file_name: str, content: bytes) -> ResumeUploadOut:
+    """Store and parse the resume. A parsed resume is queued; the caller schedules the analysis."""
+    original_name = Path(file_name or "").name
     extension = Path(original_name).suffix.lower()
 
     if not original_name:
@@ -83,15 +91,29 @@ async def save_resume(db: Session, file: UploadFile) -> ResumeOut:
             detail="Only PDF, DOC, DOCX and TXT files are supported",
         )
 
-    content = await file.read()
     if len(content) > settings.max_upload_size_bytes:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
             detail=f"File size must not exceed {settings.max_upload_size_mb}MB",
         )
+    try:
+        validate_document_content(content, extension)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    file_hash = hashlib.sha256(content).hexdigest()
+    existing = (
+        db.query(Resume)
+        .filter(Resume.file_hash == file_hash)
+        .order_by(Resume.created_at.asc())
+        .first()
+    )
+    if existing:
+        scores = _get_latest_analysis_scores(db, [existing.id])
+        return ResumeUploadOut(resume=resume_to_out(existing, scores.get(existing.id)), duplicate=True)
 
     resume_id = str(uuid4())
-    safe_name = _safe_file_name(original_name)
+    safe_name = safe_file_name(original_name, "resume")
     stored_name = f"{resume_id}-{safe_name}"
     storage_dir = settings.resume_storage_dir
     storage_dir.mkdir(parents=True, exist_ok=True)
@@ -99,48 +121,39 @@ async def save_resume(db: Session, file: UploadFile) -> ResumeOut:
     file_path = storage_dir / stored_name
     file_path.write_bytes(content)
 
-    relative_path = str(file_path.relative_to(settings.project_root))
+    # A file that cannot be read is rejected outright instead of leaving a broken record behind.
+    try:
+        extracted_text = parse_resume_file(str(file_path), extension)
+    except Exception as exc:
+        file_path.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"简历解析失败：{exc}",
+        ) from exc
+    if not extracted_text.strip():
+        file_path.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="没有从文件中提取到文字，可能是扫描件或图片，请上传可复制文字的简历",
+        )
 
-    # Initialize DB record
+    now = datetime.now(timezone.utc)
     db_resume = Resume(
         id=resume_id,
         file_name=original_name,
-        file_path=relative_path,
+        file_path=str(file_path.relative_to(settings.project_root)),
         file_size=len(content),
-        file_hash=hashlib.sha256(content).hexdigest(),
-        status="uploaded",
-        created_at=datetime.now(timezone.utc),
-        updated_at=datetime.now(timezone.utc),
+        file_hash=file_hash,
+        content_text=extracted_text,
+        status="queued",
+        analysis_attempts=0,
+        created_at=now,
+        updated_at=now,
     )
     db.add(db_resume)
     db.commit()
     db.refresh(db_resume)
-
-    # Attempt to parse document text
-    try:
-        db_resume.status = "parsing"
-        db.commit()
-        
-        extracted_text = parse_resume_file(str(file_path), extension)
-        db_resume.content_text = extracted_text
-        db_resume.status = "parsed"
-    except Exception as e:
-        print(f"Failed to parse resume {resume_id}: {e}")
-        db_resume.status = "failed"
-        
-    db_resume.updated_at = datetime.now(timezone.utc)
-    db.commit()
-    db.refresh(db_resume)
-
-    return ResumeOut(
-        id=db_resume.id,
-        file_name=db_resume.file_name,
-        file_path=db_resume.file_path,
-        file_size=db_resume.file_size,
-        status=db_resume.status,
-        created_at=db_resume.created_at,
-        overall_score=None,
-    )
+    return ResumeUploadOut(resume=resume_to_out(db_resume), duplicate=False)
 
 
 def _get_latest_analysis_scores(db: Session, resume_ids: list[str]) -> dict[str, int]:
@@ -165,6 +178,17 @@ def _get_latest_analysis_scores(db: Session, resume_ids: list[str]) -> dict[str,
     return scores
 
 
+def _get_analysis_errors(db: Session, resume_ids: list[str]) -> dict[str, str]:
+    if not resume_ids:
+        return {}
+    analyses = (
+        db.query(ResumeAnalysis)
+        .filter(ResumeAnalysis.resume_id.in_(resume_ids), ResumeAnalysis.error_message.isnot(None))
+        .all()
+    )
+    return {analysis.resume_id: analysis.error_message for analysis in analyses}
+
+
 def _delete_resume_file(file_path: str) -> None:
     if not isinstance(file_path, str) or not file_path:
         return
@@ -180,8 +204,3 @@ def _delete_resume_file(file_path: str) -> None:
 
     if absolute_path.exists() and absolute_path.is_file():
         absolute_path.unlink()
-
-
-def _safe_file_name(file_name: str) -> str:
-    safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", file_name).strip()
-    return safe_name or "resume"

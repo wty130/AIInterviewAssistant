@@ -1,4 +1,5 @@
-export type ResumeStatus = 'uploaded' | 'parsing' | 'parsed' | 'analyzing' | 'analyzed' | 'failed'
+/** queued: waiting for background analysis; parsed: never queued, analysis is started manually. */
+export type ResumeStatus = 'uploaded' | 'parsing' | 'parsed' | 'queued' | 'analyzing' | 'analyzed' | 'failed'
 
 export interface Resume {
   id: string
@@ -8,6 +9,9 @@ export interface Resume {
   status: ResumeStatus
   filePath: string
   fileSize: number
+  /** Attempt number of the running analysis (retried automatically up to 3 times). */
+  analysisAttempts: number
+  analysisError: string | null
 }
 
 export interface ResumeDimension {

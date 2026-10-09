@@ -1,39 +1,70 @@
 import json
+import logging
+import threading
+import time
 from copy import deepcopy
-from datetime import datetime, timezone
-from sqlalchemy.orm import Session
+from typing import Callable
+
 from fastapi import HTTPException, status
+from sqlalchemy.orm import Session
 
-from app.modules.resume.models import Resume, ResumeAnalysis
+from app.common.utils import utc_now
 from app.modules.ai.client import analyze_resume_text
+from app.modules.resume.models import Resume, ResumeAnalysis
+from app.modules.resume.schemas import ResumeOut
+from app.modules.resume.service import resume_to_out
 
-def get_utc_now():
-    return datetime.now(timezone.utc)
+# A failed analysis is retried automatically; only after the last attempt is the resume marked failed.
+ANALYSIS_MAX_ATTEMPTS = 3
+ANALYSIS_RETRY_DELAYS_SECONDS = (5, 15)
+UNFINISHED_STATUSES = ("queued", "analyzing")
 
-def trigger_resume_analysis(db: Session, resume_id: str) -> dict:
-    """
-    Trigger the AI analysis for a parsed resume.
-    """
+logger = logging.getLogger(__name__)
+# One analysis at a time keeps model usage predictable and avoids two jobs writing the same resume.
+_analysis_lock = threading.Lock()
+
+ResumeAnalyzer = Callable[[str], tuple[dict, dict | None]]
+
+
+def queue_resume_analysis(db: Session, resume_id: str) -> ResumeOut:
+    """Mark a parsed or failed resume for analysis; the caller schedules the background job."""
     resume = db.query(Resume).filter(Resume.id == resume_id).first()
     if not resume:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Resume not found",
         )
-    
-    if resume.status not in ["parsed", "failed"]:
+    if resume.status not in ("parsed", "failed"):
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Cannot analyze resume in '{resume.status}' status. Must be 'parsed'.",
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot analyze resume in '{resume.status}' status",
         )
-        
-    if not resume.content_text:
+    if not (resume.content_text or "").strip():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Resume text content is empty. Please ensure it was parsed correctly.",
         )
 
-    # Try to find existing analysis, or create a new one
+    resume.status = "queued"
+    resume.analysis_attempts = 0
+    resume.updated_at = utc_now()
+    db.commit()
+    db.refresh(resume)
+    return resume_to_out(resume)
+
+
+def process_resume_analysis(
+    db: Session,
+    resume_id: str,
+    analyze: ResumeAnalyzer = analyze_resume_text,
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
+    """Analyze a queued resume, retrying failures; the outcome is recorded on the resume."""
+    resume = db.query(Resume).filter(Resume.id == resume_id).first()
+    if resume is None or resume.status not in UNFINISHED_STATUSES:
+        # Deleted, or already handled by another run.
+        return
+
     analysis = db.query(ResumeAnalysis).filter(ResumeAnalysis.resume_id == resume_id).first()
     if not analysis:
         analysis = ResumeAnalysis(resume_id=resume_id)
@@ -43,137 +74,66 @@ def trigger_resume_analysis(db: Session, resume_id: str) -> dict:
     if reusable_analysis:
         _copy_analysis_result(analysis, reusable_analysis)
         resume.status = "analyzed"
-        resume.updated_at = get_utc_now()
+        resume.updated_at = utc_now()
         db.commit()
-        db.refresh(analysis)
-        return get_resume_analysis_dict(analysis)
+        return
 
-    # Update status to analyzing
-    resume.status = "analyzing"
-    db.commit()
-    
-    try:
-        # Call AI module
-        result_dict = analyze_resume_text(resume.content_text)
-        result_dict = _normalize_resume_analysis_result(result_dict)
-        
-        # Save results
+    for attempt in range(1, ANALYSIS_MAX_ATTEMPTS + 1):
+        resume.status = "analyzing"
+        resume.analysis_attempts = attempt
+        resume.updated_at = utc_now()
+        db.commit()
+        try:
+            result_dict, usage = analyze(resume.content_text or "")
+            result_dict = _normalize_resume_analysis_result(result_dict)
+        except Exception as exc:
+            logger.warning("Resume %s analysis attempt %d/%d failed: %s", resume_id, attempt, ANALYSIS_MAX_ATTEMPTS, exc)
+            analysis.error_message = str(exc)
+            db.commit()
+            if attempt < ANALYSIS_MAX_ATTEMPTS:
+                sleep(ANALYSIS_RETRY_DELAYS_SECONDS[min(attempt - 1, len(ANALYSIS_RETRY_DELAYS_SECONDS) - 1)])
+            continue
+
         analysis.result_json = result_dict
         analysis.raw_ai_result = json.dumps(result_dict, ensure_ascii=False)
+        analysis.usage_json = usage
         analysis.overall_score = result_dict.get("overallScore")
         analysis.error_message = None
-        analysis.created_at = get_utc_now()
-        
+        analysis.created_at = utc_now()
         resume.status = "analyzed"
-    except Exception as e:
-        analysis.error_message = str(e)
-        resume.status = "failed"
-        
-    resume.updated_at = get_utc_now()
-    db.commit()
-    db.refresh(analysis)
-    
-    return get_resume_analysis_dict(analysis)
-
-def trigger_resume_analysis_stream(db: Session, resume_id: str):
-    """
-    Generator that yields JSON chunks from the AI analysis stream.
-    Saves the complete JSON to the database at the end.
-    """
-    resume = db.query(Resume).filter(Resume.id == resume_id).first()
-    if not resume:
-        yield '{"error": "Resume not found"}'
-        return
-        
-    if resume.status not in ["parsed", "failed"]:
-        yield f'{{"error": "Cannot analyze resume in \'{resume.status}\' status."}}'
-        return
-        
-    if not resume.content_text:
-        yield '{"error": "Resume text content is empty."}'
-        return
-
-    analysis = db.query(ResumeAnalysis).filter(ResumeAnalysis.resume_id == resume_id).first()
-    if not analysis:
-        analysis = ResumeAnalysis(resume_id=resume_id)
-        db.add(analysis)
+        resume.updated_at = utc_now()
         db.commit()
-
-    reusable_analysis = _find_reusable_analysis(db, resume)
-    if reusable_analysis:
-        _copy_analysis_result(analysis, reusable_analysis)
-        resume.status = "analyzed"
-        resume.updated_at = get_utc_now()
-        db.commit()
-        yield json.dumps(analysis.result_json or {}, ensure_ascii=False)
         return
 
-    resume.status = "analyzing"
+    resume.status = "failed"
+    resume.updated_at = utc_now()
     db.commit()
 
-    from app.modules.ai.client import analyze_resume_stream
-    
-    full_json_str = ""
-    error_occurred = False
-    usage_json = None
 
-    def capture_usage(usage: dict):
-        nonlocal usage_json
-        usage_json = usage
-    
-    try:
-        for chunk in analyze_resume_stream(resume.content_text, on_usage=capture_usage):
-            if chunk.strip().startswith("[ERROR:") or chunk.strip().startswith("[FATAL ERROR:"):
-                error_occurred = True
-            full_json_str += chunk
-            yield chunk
+def run_resume_analysis(resume_id: str, analyze: ResumeAnalyzer = analyze_resume_text) -> None:
+    """Background entry point with its own session."""
+    from app.core.database import SessionLocal
 
-        if not full_json_str.strip():
-            error_occurred = True
-            full_json_str = "[FATAL ERROR: AI analysis returned no content]"
-            yield full_json_str
-            
-        if not error_occurred:
-            try:
-                clean_text = full_json_str.strip()
-                start_idx = clean_text.find('{')
-                if start_idx != -1:
-                    clean_text = clean_text[start_idx:]
-                
-                result_dict = None
-                for i in range(len(clean_text), 0, -1):
-                    if clean_text[i-1] == '}':
-                        try:
-                            result_dict = json.loads(clean_text[:i])
-                            break
-                        except json.JSONDecodeError:
-                            continue
-                
-                if not result_dict:
-                    raise json.JSONDecodeError("Could not extract valid JSON", clean_text, 0)
+    with _analysis_lock:
+        db = SessionLocal()
+        try:
+            process_resume_analysis(db, resume_id, analyze=analyze)
+        except Exception:
+            logger.exception("Unexpected error while analyzing resume %s", resume_id)
+        finally:
+            db.close()
 
-                result_dict = _normalize_resume_analysis_result(result_dict)
-                analysis.result_json = result_dict
-                analysis.raw_ai_result = full_json_str
-                analysis.usage_json = usage_json
-                analysis.overall_score = result_dict.get("overallScore")
-                analysis.error_message = None
-                analysis.created_at = get_utc_now()
-                resume.status = "analyzed"
-            except json.JSONDecodeError as e:
-                analysis.error_message = f"Failed to parse JSON: {e}\nRaw: {full_json_str[:200]}"
-                resume.status = "failed"
-        else:
-            analysis.error_message = full_json_str
-            resume.status = "failed"
-            
-    except Exception as e:
-        analysis.error_message = str(e)
-        resume.status = "failed"
-        yield f'\n\n[FATAL ERROR: {str(e)}]'
-        
-    resume.updated_at = get_utc_now()
-    db.commit()
+
+def list_unfinished_resume_ids(db: Session) -> list[str]:
+    """Resumes whose analysis was queued or interrupted (e.g. by a server restart)."""
+    rows = (
+        db.query(Resume.id)
+        .filter(Resume.status.in_(UNFINISHED_STATUSES))
+        .order_by(Resume.created_at.asc())
+        .all()
+    )
+    return [row[0] for row in rows]
+
 
 def get_resume_analysis(db: Session, resume_id: str) -> dict:
     analysis = db.query(ResumeAnalysis).filter(ResumeAnalysis.resume_id == resume_id).first()
@@ -221,7 +181,7 @@ def _copy_analysis_result(target: ResumeAnalysis, source: ResumeAnalysis) -> Non
     target.usage_json = deepcopy(source.usage_json)
     target.overall_score = source.overall_score
     target.error_message = None
-    target.created_at = get_utc_now()
+    target.created_at = utc_now()
 
 
 def _normalize_resume_analysis_result(result: dict) -> dict:

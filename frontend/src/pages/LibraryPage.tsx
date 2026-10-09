@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useStore } from '@nanostores/react'
 import { createInterviewSession } from '../api/interview'
-import { deleteResume, listResumes } from '../api/resume'
+import { deleteResume, listResumes, queueResumeAnalysis } from '../api/resume'
 import { DeleteResumeDialog } from '../components/DeleteResumeDialog'
 import { InterviewSetupDialog } from '../components/InterviewSetupDialog'
 import { ResumeTable } from '../components/ResumeTable'
@@ -10,6 +10,8 @@ import { PageHeader } from '../components/PageHeader'
 import { $resumes, removeResumeFromStore, setResumeList, updateResumeInStore } from '../stores/resumeStore'
 import type { Resume } from '../types/resume'
 
+const ANALYSIS_POLL_INTERVAL_MS = 3000
+
 interface LibraryPageProps {
   onInterviewCreated?: (sessionId: string) => void
 }
@@ -17,36 +19,53 @@ interface LibraryPageProps {
 export function LibraryPage({ onInterviewCreated }: LibraryPageProps) {
   const [query, setQuery] = useState('')
   const resumes = useStore($resumes)
-  const [isResumeLoading, setIsResumeLoading] = useState(false)
+  const [isResumeLoading, setIsResumeLoading] = useState(true)
   const [resumeError, setResumeError] = useState<string | null>(null)
   
   const [resumePendingDelete, setResumePendingDelete] = useState<Resume | null>(null)
   const [deletingResumeId, setDeletingResumeId] = useState<string | null>(null)
   
   const [drawerOpen, setDrawerOpen] = useState(false)
-  const [drawerMode, setDrawerMode] = useState<'view' | 'analyze' | null>(null)
   const [activeResumeId, setActiveResumeId] = useState<string | null>(null)
   const [interviewResume, setInterviewResume] = useState<Resume | null>(null)
   const [isCreatingInterview, setIsCreatingInterview] = useState(false)
 
-  const loadResumes = useCallback(async () => {
-    setIsResumeLoading(true)
-    setResumeError(null)
-
-    try {
-      const nextResumes = await listResumes()
-      setResumeList(nextResumes)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : '获取简历列表失败'
-      setResumeError(message)
-    } finally {
-      setIsResumeLoading(false)
-    }
-  }, [])
+  // State is only updated once the request settles, so this can run directly from an effect.
+  const fetchResumes = useCallback(
+    () =>
+      listResumes()
+        .then(setResumeList)
+        .catch((error: unknown) => {
+          setResumeError(error instanceof Error ? error.message : '获取简历列表失败')
+        })
+        .finally(() => setIsResumeLoading(false)),
+    [],
+  )
 
   useEffect(() => {
-    void loadResumes()
-  }, [loadResumes])
+    void fetchResumes()
+  }, [fetchResumes])
+
+  function retryLoadResumes() {
+    setIsResumeLoading(true)
+    setResumeError(null)
+    void fetchResumes()
+  }
+
+  const hasPendingAnalysis = resumes.some((resume) => resume.status === 'queued' || resume.status === 'analyzing')
+
+  // Analyses run in the background; refresh until none is waiting or running.
+  useEffect(() => {
+    if (!hasPendingAnalysis) return
+    const timerId = window.setInterval(() => {
+      listResumes()
+        .then(setResumeList)
+        .catch(() => {
+          // Keep the current rows; the next tick retries.
+        })
+    }, ANALYSIS_POLL_INTERVAL_MS)
+    return () => window.clearInterval(timerId)
+  }, [hasPendingAnalysis])
 
   const filteredResumes = useMemo(() => {
     const keyword = query.trim().toLowerCase()
@@ -87,15 +106,18 @@ export function LibraryPage({ onInterviewCreated }: LibraryPageProps) {
     }
   }
 
-  function handleAnalyzeResume(id: string) {
-    setActiveResumeId(id)
-    setDrawerMode('analyze')
-    setDrawerOpen(true)
+  async function handleAnalyzeResume(id: string) {
+    setResumeError(null)
+    try {
+      const queued = await queueResumeAnalysis(id)
+      updateResumeInStore(id, { status: queued.status, analysisAttempts: 0, analysisError: null })
+    } catch (error) {
+      setResumeError(error instanceof Error ? error.message : '提交分析失败')
+    }
   }
 
   function handleViewAnalysis(id: string) {
     setActiveResumeId(id)
-    setDrawerMode('view')
     setDrawerOpen(true)
   }
 
@@ -135,10 +157,6 @@ export function LibraryPage({ onInterviewCreated }: LibraryPageProps) {
     }
   }
 
-  function handleAnalysisComplete(id: string, score: number) {
-    updateResumeInStore(id, { status: 'analyzed', score })
-  }
-
   return (
     <>
       <PageHeader
@@ -155,7 +173,7 @@ export function LibraryPage({ onInterviewCreated }: LibraryPageProps) {
         isLoading={isResumeLoading}
         deletingResumeId={deletingResumeId}
         error={resumeError}
-        onRetry={loadResumes}
+        onRetry={retryLoadResumes}
         onRemoveResume={requestRemoveResume}
         onAnalyzeResume={handleAnalyzeResume}
         onViewAnalysis={handleViewAnalysis}
@@ -173,8 +191,6 @@ export function LibraryPage({ onInterviewCreated }: LibraryPageProps) {
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
         resumeId={activeResumeId}
-        mode={drawerMode}
-        onAnalysisComplete={handleAnalysisComplete}
       />
 
       <InterviewSetupDialog

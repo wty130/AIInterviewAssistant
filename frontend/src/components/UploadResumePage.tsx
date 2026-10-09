@@ -18,7 +18,8 @@ import {
 } from '@mui/material'
 import { uploadResume } from '../api/resume'
 import type { UploadFileItem } from '../types/upload'
-import { createUploadItem, formatFileSize, resumeAccept } from '../utils/upload'
+import { formatFileSize } from '../utils/format'
+import { createUploadItem, resumeAccept } from '../utils/upload'
 
 const statusCopy: Record<UploadFileItem['status'], string> = {
   ready: '待上传',
@@ -73,19 +74,24 @@ export function UploadResumePage({ onUploaded }: UploadResumePageProps) {
     )
 
     try {
-      const uploadedResume = await uploadResume(file.file)
+      const { resume, duplicate } = await uploadResume(file.file)
       setFiles((currentFiles) =>
         currentFiles.map((item) =>
           item.id === file.id
             ? {
                 ...item,
                 status: 'done',
-                message: `已保存：${uploadedResume.file_path}`,
+                message: duplicate
+                  ? `已存在相同内容的简历「${resume.name}」，未重复上传`
+                  : '已上传，正在后台自动分析',
               }
             : item,
         ),
       )
-      await onUploaded()
+      // Stay on this page for duplicates so the notice is visible; new resumes show up in the library.
+      if (!duplicate) {
+        await onUploaded()
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : '上传失败'
       setFiles((currentFiles) =>
