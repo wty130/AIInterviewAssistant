@@ -1,14 +1,10 @@
-from datetime import datetime, timezone
 import uuid
 
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, JSON, String, Text
+from sqlalchemy import JSON, Column, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import relationship
 
+from app.common.utils import utc_now
 from app.core.database import Base
-
-
-def get_utc_now():
-    return datetime.now(timezone.utc)
 
 
 class KnowledgeBase(Base):
@@ -31,8 +27,8 @@ class KnowledgeBase(Base):
     last_embedded_at = Column(DateTime(timezone=True), nullable=True)
     question_count = Column(Integer, nullable=False, default=0)
     content_text = Column(Text, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=get_utc_now)
-    updated_at = Column(DateTime(timezone=True), default=get_utc_now, onupdate=get_utc_now)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
     chunks = relationship(
         "DocumentChunk",
@@ -54,7 +50,7 @@ class DocumentChunk(Base):
     content = Column(Text, nullable=False)
     embedding = Column(JSON, nullable=True)
     metadata_json = Column(JSON, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=get_utc_now)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
 
     knowledge_base = relationship("KnowledgeBase", back_populates="chunks")
 
@@ -66,8 +62,8 @@ class RagConversation(Base):
     # IDs of the knowledge bases searched in this conversation
     knowledge_base_ids = Column(JSON, nullable=False, default=list)
     title = Column(String(200), nullable=True)
-    created_at = Column(DateTime(timezone=True), default=get_utc_now)
-    updated_at = Column(DateTime(timezone=True), default=get_utc_now, onupdate=get_utc_now)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
     messages = relationship(
         "RagMessage",
@@ -88,6 +84,6 @@ class RagMessage(Base):
     role = Column(String(20), nullable=False)
     content = Column(Text, nullable=False)
     sources_json = Column(JSON, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=get_utc_now)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
 
     conversation = relationship("RagConversation", back_populates="messages")

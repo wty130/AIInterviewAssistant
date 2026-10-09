@@ -1,0 +1,21 @@
+[tool.ruff]
+line-length = 130
+target-version = "py312"
+extend-exclude = ["storage"]
+
+[tool.ruff.lint]
+# Pyflakes (unused / undefined names), pycodestyle errors and warnings, bugbear, import sorting.
+select = ["F", "E", "W", "B", "I"]
+
+[tool.ruff.lint.per-file-ignores]
+# Prompt templates and test fixtures contain long Chinese sentences.
+"app/modules/ai/*prompts.py" = ["E501"]
+"tests/*" = ["E501"]
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI declares dependencies and form fields through default arguments.
+extend-immutable-calls = ["fastapi.Depends", "fastapi.File", "fastapi.Form", "fastapi.Query"]
+
+[tool.ruff.lint.isort]
+# The migrations folder is named "alembic"; the import refers to the library.
+known-third-party = ["alembic"]

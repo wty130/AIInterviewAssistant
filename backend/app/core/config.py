@@ -8,6 +8,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     app_name: str = "AI Interview API"
     app_env: str = "development"
+    log_level: str = "INFO"
     frontend_origin: str = "http://127.0.0.1:5173"
     frontend_extra_origins: str = "http://localhost:5173,http://127.0.0.1:4173,http://localhost:4173"
     max_upload_size_mb: int = Field(default=10, ge=1)
@@ -33,6 +34,15 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    @property
+    def is_development(self) -> bool:
+        return self.app_env.lower() in {"development", "local", "test"}
+
+    @property
+    def local_ai_fallback_active(self) -> bool:
+        """Answer with simplified local results when the AI model fails; development only."""
+        return self.ai_local_fallback_enabled and self.is_development
 
     @property
     def project_root(self) -> Path:

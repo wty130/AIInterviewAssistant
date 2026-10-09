@@ -1,3 +1,4 @@
+import logging
 import random
 import re
 from dataclasses import dataclass
@@ -7,20 +8,6 @@ from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.modules.interview.models import InterviewAnswer, InterviewQuestion, InterviewReport, InterviewSession
-from app.modules.interview.schemas import (
-    InterviewAnswerCreate,
-    InterviewAnswerOut,
-    InterviewCreate,
-    InterviewDetailOut,
-    InterviewQuestionReviewOut,
-    InterviewQuestionCreate,
-    InterviewQuestionOut,
-    InterviewReportOut,
-    InterviewSessionOut,
-)
-import logging
-
 from app.modules.ai.client import chat_json
 from app.modules.ai.interview_prompts import (
     INTERVIEW_SYSTEM_PROMPT,
@@ -29,7 +16,19 @@ from app.modules.ai.interview_prompts import (
     build_knowledge_interview_questions_prompt,
     build_report_summary_prompt,
 )
+from app.modules.interview.models import InterviewAnswer, InterviewQuestion, InterviewReport, InterviewSession
 from app.modules.interview.rubric import ALL_DIMENSIONS, RubricDimension, canonical_key, rubric_for, weighted_score
+from app.modules.interview.schemas import (
+    InterviewAnswerCreate,
+    InterviewAnswerOut,
+    InterviewCreate,
+    InterviewDetailOut,
+    InterviewQuestionCreate,
+    InterviewQuestionOut,
+    InterviewQuestionReviewOut,
+    InterviewReportOut,
+    InterviewSessionOut,
+)
 from app.modules.knowledge.models import DocumentChunk, KnowledgeBase
 from app.modules.resume.models import Resume, ResumeAnalysis
 
@@ -171,7 +170,7 @@ def generate_interview_questions(db: Session, session_id: str, ai_chat=chat_json
     try:
         result = ai_chat(INTERVIEW_SYSTEM_PROMPT, prompt)
     except Exception as exc:
-        if _can_use_local_ai_fallback():
+        if settings.local_ai_fallback_active:
             return add_interview_questions(
                 db,
                 session_id,
@@ -216,7 +215,7 @@ def _generate_knowledge_interview_questions(db: Session, session: InterviewSessi
     try:
         result = ai_chat(INTERVIEW_SYSTEM_PROMPT, prompt)
     except Exception as exc:
-        if _can_use_local_ai_fallback():
+        if settings.local_ai_fallback_active:
             return add_interview_questions(
                 db,
                 session.id,
@@ -368,7 +367,7 @@ def evaluate_interview_answer(
     try:
         result = ai_chat(INTERVIEW_SYSTEM_PROMPT, prompt)
     except Exception as exc:
-        if _can_use_local_ai_fallback():
+        if settings.local_ai_fallback_active:
             result = _build_local_answer_evaluation(question, payload.answer_text, rubric)
         else:
             raise HTTPException(
@@ -560,10 +559,6 @@ def _get_question_or_404(db: Session, session_id: str, question_id: str) -> Inte
             detail="Interview question not found",
         )
     return question
-
-
-def _can_use_local_ai_fallback() -> bool:
-    return settings.ai_local_fallback_enabled and settings.app_env.lower() in {"development", "local", "test"}
 
 
 def _build_resume_context_for_interview(resume_text: str, analysis_json: dict) -> str:

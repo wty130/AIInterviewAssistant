@@ -6,9 +6,8 @@ Create Date: 2026-07-05 00:00:00.000000
 """
 from typing import Sequence, Union
 
-from alembic import op
 import sqlalchemy as sa
-
+from alembic import op
 
 revision: str = "b6c2d4e8f901"
 down_revision: Union[str, Sequence[str], None] = "7d3a4f8b2c19"

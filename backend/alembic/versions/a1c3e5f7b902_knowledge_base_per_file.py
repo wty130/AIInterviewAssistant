@@ -14,9 +14,8 @@ import hashlib
 import uuid
 from pathlib import Path
 
-from alembic import op
 import sqlalchemy as sa
-
+from alembic import op
 
 revision = "a1c3e5f7b902"
 down_revision = "f3a9b7c2d104"

@@ -6,12 +6,27 @@ Use this command from the project root on Windows:
 powershell -ExecutionPolicy Bypass -File .\scripts\start-dev.ps1
 ```
 
-The script starts both services with the absolute runtimes that worked on this machine:
+The script starts both services with the absolute runtimes that worked on this machine. The backend runs
+through `scripts/run-backend-dev.py`, which restarts uvicorn when files under `backend/app` change:
 
 ```powershell
-C:\Users\Administrator\AppData\Local\Programs\Python\Python312\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+C:\Users\Administrator\AppData\Local\Programs\Python\Python312\python.exe D:\xm\scripts\run-backend-dev.py
 C:\nvm4w\nodejs\node.exe D:\xm\frontend\node_modules\vite\bin\vite.js --host 127.0.0.1 --port 5173
 ```
+
+Backend setup and checks (from `backend/`):
+
+```powershell
+python -m pip install -r requirements-dev.txt   # runtime dependencies plus watchfiles and ruff
+python db_setup.py                              # create the database named in DATABASE_URL if missing
+python -m alembic upgrade head                  # apply migrations
+python -m ruff check .                          # lint (configured in pyproject.toml)
+python -m unittest discover -s tests -t .       # tests
+```
+
+Frontend checks (from `frontend/`): `npx tsc --noEmit -p .`, `npx eslint src`, `npx vite build`.
+
+Set `LOG_LEVEL` in `backend/.env` to change application log verbosity (default `INFO`).
 
 Service URLs:
 

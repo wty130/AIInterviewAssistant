@@ -1,20 +1,15 @@
-from logging.config import fileConfig
-
-from sqlalchemy import engine_from_config
-from sqlalchemy import pool
-
-from alembic import context
-
 # Import settings and Base
 import sys
+from logging.config import fileConfig
 from pathlib import Path
+
+from alembic import context
+from sqlalchemy import engine_from_config, pool
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.core.config import settings
 from app.core.database import Base
-from app.modules.resume.models import Resume, ResumeAnalysis
-from app.modules.interview.models import InterviewAnswer, InterviewQuestion, InterviewReport, InterviewSession
-from app.modules.knowledge.models import DocumentChunk, KnowledgeBase, RagConversation, RagMessage
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

@@ -1,15 +1,14 @@
 """Init resumes tables
 
 Revision ID: 335b3f6f9f04
-Revises: 
+Revises:
 Create Date: 2026-06-23 22:22:46.090664
 
 """
 from typing import Sequence, Union
 
-from alembic import op
 import sqlalchemy as sa
-
+from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = '335b3f6f9f04'

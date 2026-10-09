@@ -155,6 +155,21 @@ class InterviewReportExportTest(unittest.TestCase):
         self.assertIn("量化结果", extracted_text)
         self.assertNotIn("<br/>", extracted_text)
 
+    def test_interview_report_pdf_handles_answers_longer_than_a_page(self):
+        long_answer = "我负责订单服务的重构，先梳理调用链路，再拆分模块并补充监控。" * 200
+        self.answers[0].answer_text = long_answer
+        self.db.commit()
+
+        response = self.client.get(f"/api/interviews/{self.session.id}/report.pdf")
+
+        self.assertEqual(response.status_code, 200)
+        pages = PdfReader(BytesIO(response.content)).pages
+        # The answer cell continues across pages instead of failing the layout.
+        self.assertGreater(len(pages), 3)
+        extracted_text = "\n".join(page.extract_text() for page in pages)
+        self.assertIn("补充监控", extracted_text)
+        self.assertIn("请说明一次性能优化", extracted_text)
+
 
 if __name__ == "__main__":
     unittest.main()

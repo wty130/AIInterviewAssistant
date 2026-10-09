@@ -10,9 +10,9 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.database import Base, get_db
 from app.main import app
-from app.modules.resume.models import Resume, ResumeAnalysis
 from app.modules.resume import report
-from app.modules.resume.report import build_resume_analysis_report_pdf, build_resume_analysis_report_filename
+from app.modules.resume.models import Resume, ResumeAnalysis
+from app.modules.resume.report import build_resume_analysis_report_filename, build_resume_analysis_report_pdf
 
 
 class ResumeReportExportTest(unittest.TestCase):

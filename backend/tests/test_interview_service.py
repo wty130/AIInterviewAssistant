@@ -8,8 +8,10 @@ from sqlalchemy.orm import sessionmaker
 
 from app.core.config import settings
 from app.core.database import Base
-from app.modules.knowledge.models import DocumentChunk, KnowledgeBase
-from app.modules.resume.models import Resume, ResumeAnalysis
+from app.modules.ai.interview_prompts import (
+    build_answer_evaluation_prompt,
+    build_interview_questions_prompt,
+)
 from app.modules.interview.models import InterviewAnswer, InterviewReport, InterviewSession
 from app.modules.interview.schemas import InterviewAnswerCreate, InterviewCreate, InterviewQuestionCreate
 from app.modules.interview.service import (
@@ -24,10 +26,8 @@ from app.modules.interview.service import (
     list_interview_sessions,
     submit_interview_answer,
 )
-from app.modules.ai.interview_prompts import (
-    build_answer_evaluation_prompt,
-    build_interview_questions_prompt,
-)
+from app.modules.knowledge.models import DocumentChunk, KnowledgeBase
+from app.modules.resume.models import Resume, ResumeAnalysis
 
 
 class InterviewServiceTest(unittest.TestCase):

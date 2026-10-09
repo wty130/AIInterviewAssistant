@@ -1,0 +1,5 @@
+-r requirements.txt
+# Restarts the backend on code changes (scripts/run-backend-dev.py).
+watchfiles==1.1.1
+# Linting and import sorting (configured in pyproject.toml).
+ruff==0.14.0

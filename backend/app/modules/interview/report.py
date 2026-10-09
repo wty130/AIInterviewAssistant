@@ -6,16 +6,14 @@ from re import sub
 from typing import Any
 
 from fastapi import HTTPException, status
-from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table
 from sqlalchemy.orm import Session
 
 from app.modules.interview.models import InterviewReport, InterviewSession
-from app.modules.interview.service import get_interview_report
 from app.modules.interview.rubric import ALL_DIMENSIONS
-from app.modules.resume.models import Resume
+from app.modules.interview.service import get_interview_report
 from app.modules.resume.report import (
     _as_text,
     _build_bullet_list,

@@ -76,8 +76,8 @@
   - 手动启动后端：进入 `backend` 后执行 `python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000`
   - 手动启动前端：进入 `frontend` 后执行 `pnpm.cmd run dev -- --host 127.0.0.1 --port 5173`
 - 本地日志：
-  - 后端：`backend/backend.out.log`、`backend/backend.err.log`
-  - 前端：`frontend/frontend.out.log`、`frontend/frontend.err.log`
+  - 后端：`backend/backend.codex.out.log`、`backend/backend.codex.err.log`（每次启动会清空重写）
+  - 前端：`frontend/frontend.codex.out.log`、`frontend/frontend.codex.err.log`
 
 ## 参考 `Snailclimb/interview-guide` 的结论
 

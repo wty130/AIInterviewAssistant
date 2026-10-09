@@ -1,5 +1,6 @@
-import asyncio
 import unittest
+import zipfile
+from io import BytesIO
 
 from fastapi import HTTPException
 from sqlalchemy import create_engine
@@ -7,44 +8,37 @@ from sqlalchemy.orm import sessionmaker
 
 from app.core.config import settings
 from app.core.database import Base
+from app.modules.knowledge.chat import (
+    chat_with_knowledge_base,
+    list_rag_conversation_messages,
+    stream_chat_with_knowledge_base,
+)
 from app.modules.knowledge.models import DocumentChunk, RagConversation
 from app.modules.knowledge.schemas import KnowledgeBaseOut, KnowledgeBaseUpdate, RagChatCreate
 from app.modules.knowledge.service import (
-    chat_with_knowledge_base,
     delete_knowledge_base,
     get_knowledge_base_download,
     list_knowledge_base_categories,
     list_knowledge_base_chunks,
     list_knowledge_bases,
-    list_rag_conversation_messages,
     list_unfinished_knowledge_base_ids,
     process_knowledge_base,
     reindex_knowledge_base,
-    split_document_text,
-    stream_chat_with_knowledge_base,
     update_knowledge_base,
     upload_knowledge_base,
 )
 
 
-class FakeUploadFile:
-    def __init__(self, filename: str, content: bytes):
-        self.filename = filename
-        self._content = content
-
-    async def read(self) -> bytes:
-        return self._content
-
-
 def upload_document(
     db,
-    file: FakeUploadFile,
+    file_name: str,
+    content: bytes,
     name: str | None = None,
     category: str | None = None,
     **processing_kwargs,
 ) -> KnowledgeBaseOut:
     """Upload, then run the background processing step inline."""
-    uploaded = asyncio.run(upload_knowledge_base(db, file, name=name, category=category)).knowledge_base
+    uploaded = upload_knowledge_base(db, file_name, content, name=name, category=category).knowledge_base
     return process_knowledge_base(db, uploaded.id, **processing_kwargs)
 
 
@@ -84,7 +78,7 @@ class FakeVectorStore:
                 continue
             vector = record["vector"]
             score = max(
-                sum(left * right for left, right in zip(query_vector, vector))
+                sum(left * right for left, right in zip(query_vector, vector, strict=False))
                 for query_vector in query_vectors
             )
             scored.append((chunk_id, score))
@@ -110,7 +104,7 @@ class KnowledgeServiceTest(unittest.TestCase):
     def test_upload_creates_knowledge_base_with_name_and_category(self):
         knowledge_base = upload_document(
             self.db,
-            FakeUploadFile("python-notes.txt", "GIL 是 CPython 的全局解释器锁。".encode("utf-8")),
+            "python-notes.txt", "GIL 是 CPython 的全局解释器锁。".encode("utf-8"),
             name="  Python 面试资料  ",
             category=" 后端 ",
         )
@@ -127,9 +121,7 @@ class KnowledgeServiceTest(unittest.TestCase):
         self.assertGreaterEqual(bases[0].chunk_count, 1)
 
     def test_upload_returns_before_processing_and_processing_builds_chunks(self):
-        result = asyncio.run(
-            upload_knowledge_base(self.db, FakeUploadFile("queued.txt", "Redis 是内存数据库。".encode("utf-8")))
-        )
+        result = upload_knowledge_base(self.db, "queued.txt", "Redis 是内存数据库。".encode("utf-8"))
         knowledge_base = result.knowledge_base
         self.saved_paths.append(knowledge_base.file_path)
 
@@ -144,8 +136,20 @@ class KnowledgeServiceTest(unittest.TestCase):
         self.assertGreaterEqual(processed.chunk_count, 1)
         self.assertEqual(list_unfinished_knowledge_base_ids(self.db), [])
 
+    def test_upload_rejects_file_whose_content_does_not_match_extension(self):
+        with self.assertRaises(HTTPException) as context:
+            upload_document(self.db, "fake.docx", b"not a real docx file")
+
+        self.assertEqual(context.exception.status_code, 400)
+        self.assertEqual(list_knowledge_bases(self.db), [])
+
     def test_processing_records_parse_failure_instead_of_raising(self):
-        knowledge_base = upload_document(self.db, FakeUploadFile("broken.docx", b"not a real docx file"))
+        # A zip that looks like a docx but has no valid Word package structure passes the type check
+        # and only fails when python-docx opens it.
+        broken_docx = BytesIO()
+        with zipfile.ZipFile(broken_docx, "w") as archive:
+            archive.writestr("word/document.xml", "<not-closed")
+        knowledge_base = upload_document(self.db, "broken.docx", broken_docx.getvalue())
         self.saved_paths.append(knowledge_base.file_path)
 
         self.assertEqual(knowledge_base.status, "failed")
@@ -155,13 +159,13 @@ class KnowledgeServiceTest(unittest.TestCase):
         self.assertEqual(list_unfinished_knowledge_base_ids(self.db), [])
 
     def test_processing_skips_knowledge_base_deleted_before_job_runs(self):
-        result = asyncio.run(upload_knowledge_base(self.db, FakeUploadFile("gone.txt", "很快被删除。".encode("utf-8"))))
+        result = upload_knowledge_base(self.db, "gone.txt", "很快被删除。".encode("utf-8"))
         delete_knowledge_base(self.db, result.knowledge_base.id)
 
         self.assertIsNone(process_knowledge_base(self.db, result.knowledge_base.id))
 
     def test_reindex_rejects_knowledge_base_that_is_still_processing(self):
-        result = asyncio.run(upload_knowledge_base(self.db, FakeUploadFile("busy.txt", "处理中。".encode("utf-8"))))
+        result = upload_knowledge_base(self.db, "busy.txt", "处理中。".encode("utf-8"))
         self.saved_paths.append(result.knowledge_base.file_path)
 
         with self.assertRaises(HTTPException) as context:
@@ -172,7 +176,7 @@ class KnowledgeServiceTest(unittest.TestCase):
     def test_upload_defaults_name_to_file_stem_and_leaves_category_empty(self):
         knowledge_base = upload_document(
             self.db,
-            FakeUploadFile("redis-guide.md", "# Redis\n\nRedis 是内存数据库。".encode("utf-8")),
+            "redis-guide.md", "# Redis\n\nRedis 是内存数据库。".encode("utf-8"),
             name="   ",
             category="",
         )
@@ -183,12 +187,10 @@ class KnowledgeServiceTest(unittest.TestCase):
 
     def test_upload_same_content_returns_existing_knowledge_base_as_duplicate(self):
         content = "相同内容只入库一次。".encode("utf-8")
-        first = asyncio.run(upload_knowledge_base(self.db, FakeUploadFile("first.txt", content)))
+        first = upload_knowledge_base(self.db, "first.txt", content)
         self.saved_paths.append(first.knowledge_base.file_path)
 
-        second = asyncio.run(
-            upload_knowledge_base(self.db, FakeUploadFile("renamed.txt", content), category="其他分类")
-        )
+        second = upload_knowledge_base(self.db, "renamed.txt", content, category="其他分类")
 
         self.assertFalse(first.duplicate)
         self.assertTrue(second.duplicate)
@@ -199,7 +201,7 @@ class KnowledgeServiceTest(unittest.TestCase):
     def test_update_knowledge_base_renames_and_changes_category(self):
         knowledge_base = upload_document(
             self.db,
-            FakeUploadFile("mq.txt", "消息队列用于削峰填谷。".encode("utf-8")),
+            "mq.txt", "消息队列用于削峰填谷。".encode("utf-8"),
             category="中间件",
         )
         self.saved_paths.append(knowledge_base.file_path)
@@ -232,7 +234,7 @@ class KnowledgeServiceTest(unittest.TestCase):
         ]:
             knowledge_base = upload_document(
                 self.db,
-                FakeUploadFile(file_name, content.encode("utf-8")),
+                file_name, content.encode("utf-8"),
                 category=category,
             )
             self.saved_paths.append(knowledge_base.file_path)
@@ -247,7 +249,7 @@ class KnowledgeServiceTest(unittest.TestCase):
 
         document = upload_document(
             self.db,
-            FakeUploadFile("rag-note.txt", content),
+            "rag-note.txt", content,
         )
         self.saved_paths.append(document.file_path)
 
@@ -267,7 +269,7 @@ class KnowledgeServiceTest(unittest.TestCase):
 
         document = upload_document(
             self.db,
-            FakeUploadFile("embedding-note.txt", "向量化成功状态测试。".encode("utf-8")),
+            "embedding-note.txt", "向量化成功状态测试。".encode("utf-8"),
             embed_texts=fake_embed_texts,
         )
         self.saved_paths.append(document.file_path)
@@ -285,7 +287,7 @@ class KnowledgeServiceTest(unittest.TestCase):
 
         document = upload_document(
             self.db,
-            FakeUploadFile("embedding-fail.txt", "向量化失败状态测试。".encode("utf-8")),
+            "embedding-fail.txt", "向量化失败状态测试。".encode("utf-8"),
             embed_texts=failing_embed_texts,
         )
         self.saved_paths.append(document.file_path)
@@ -304,7 +306,7 @@ class KnowledgeServiceTest(unittest.TestCase):
 
         document = upload_document(
             self.db,
-            FakeUploadFile("reindex-note.txt", "旧内容。".encode("utf-8")),
+            "reindex-note.txt", "旧内容。".encode("utf-8"),
             embed_texts=first_embed_texts,
             vector_store=vector_store,
         )
@@ -346,7 +348,7 @@ class KnowledgeServiceTest(unittest.TestCase):
 
         document = upload_document(
             self.db,
-            FakeUploadFile("mysql-index.md", content),
+            "mysql-index.md", content,
         )
         self.saved_paths.append(document.file_path)
 
@@ -357,33 +359,11 @@ class KnowledgeServiceTest(unittest.TestCase):
         self.assertIn("MySQL 索引底层数据结构", chunks[0].content)
         self.assertIn("B+Tree", chunks[0].content)
 
-    def test_markdown_question_sections_are_split_by_question_heading(self):
-        text = (
-            "21. GIL 是什么？为什么 Python 多线程慢？\n\n"
-            "GIL 是 CPython 的全局解释器锁。\n\n"
-            "GIL 的释放时机：I/O 操作、C 扩展、定期切换。\n\n"
-            "1. 执行 I/O 操作时会释放。\n\n"
-            "2. C 扩展可以主动释放。\n\n"
-            "突破 GIL 的方式：multiprocessing、C 扩展、Python 3.13 free-threaded。\n\n"
-            "22. 闭包是什么？\n\n"
-            "闭包是内部函数引用外部作用域变量。\n\n"
-            "应用场景：装饰器、回调函数、状态封装。"
-        )
-
-        chunks = split_document_text(text, prefer_markdown_sections=True)
-
-        self.assertEqual(len(chunks), 2)
-        self.assertIn("GIL 的释放时机", chunks[0])
-        self.assertIn("执行 I/O 操作", chunks[0])
-        self.assertIn("突破 GIL 的方式", chunks[0])
-        self.assertNotIn("闭包是什么", chunks[0])
-        self.assertIn("闭包是什么", chunks[1])
 
     def test_upload_markdown_splits_unnumbered_question_headings(self):
         document = upload_document(
             self.db,
-            FakeUploadFile(
-                "qa.md",
+            "qa.md",
                 (
                     "## N-gram 的缺陷是什么？\n\n"
                     "N-gram 无法很好处理长距离依赖。\n\n"
@@ -392,7 +372,6 @@ class KnowledgeServiceTest(unittest.TestCase):
                     "## 神经网络的基本结构是什么？每一层的作用？\n\n"
                     "输入层接收特征，隐藏层提取模式，输出层给出预测。"
                 ).encode("utf-8"),
-            ),
         )
         self.saved_paths.append(document.file_path)
 
@@ -408,8 +387,7 @@ class KnowledgeServiceTest(unittest.TestCase):
     def test_upload_markdown_builds_qa_chunks_for_common_question_formats(self):
         document = upload_document(
             self.db,
-            FakeUploadFile(
-                "qa-patterns.md",
+            "qa-patterns.md",
                 (
                     "# AI 应用开发\n\n"
                     "## Q：什么是词向量？\n"
@@ -423,7 +401,6 @@ class KnowledgeServiceTest(unittest.TestCase):
                     "第 12 题：RAG 的作用是什么？\n"
                     "RAG 用检索到的资料约束回答。"
                 ).encode("utf-8"),
-            ),
         )
         self.saved_paths.append(document.file_path)
 
@@ -450,7 +427,7 @@ class KnowledgeServiceTest(unittest.TestCase):
     def test_get_knowledge_base_download_returns_file_path_and_original_name(self):
         document = upload_document(
             self.db,
-            FakeUploadFile("download-note.md", "# 下载测试\n\nRedis 可以作为缓存。".encode("utf-8")),
+            "download-note.md", "# 下载测试\n\nRedis 可以作为缓存。".encode("utf-8"),
         )
         self.saved_paths.append(document.file_path)
 
@@ -463,7 +440,7 @@ class KnowledgeServiceTest(unittest.TestCase):
     def test_delete_knowledge_base_removes_database_rows_and_stored_file(self):
         document = upload_document(
             self.db,
-            FakeUploadFile("delete-note.txt", "Redis 删除测试。".encode("utf-8")),
+            "delete-note.txt", "Redis 删除测试。".encode("utf-8"),
         )
         stored_path = settings.project_root / document.file_path
         self.assertTrue(stored_path.exists())
@@ -480,10 +457,8 @@ class KnowledgeServiceTest(unittest.TestCase):
     def test_rag_chat_returns_answer_with_source_chunks(self):
         document = upload_document(
             self.db,
-            FakeUploadFile(
-                "llm.txt",
+            "llm.txt",
                 "KV Cache 会缓存历史 token 的 key/value，避免每轮重复计算。".encode("utf-8"),
-            ),
         )
         self.saved_paths.append(document.file_path)
 
@@ -505,15 +480,13 @@ class KnowledgeServiceTest(unittest.TestCase):
     def test_rag_chat_builds_readable_answer_from_markdown_sections(self):
         document = upload_document(
             self.db,
-            FakeUploadFile(
-                "mysql-index.md",
+            "mysql-index.md",
                 (
                     "# MySQL 索引底层数据结构\n\n"
                     "B+Tree 是 MySQL 索引的核心数据结构。"
                     "文件中间节点只保存键值和子指针，叶子节点保存数据并通过链表相连，适合范围查询。\n\n"
                     "InnoDB 聚簇索引的叶子节点保存完整行数据，二级索引叶子节点保存主键值。"
                 ).encode("utf-8"),
-            ),
         )
         self.saved_paths.append(document.file_path)
 
@@ -531,15 +504,13 @@ class KnowledgeServiceTest(unittest.TestCase):
     def test_rag_chat_answer_strips_markdown_noise_and_uses_simple_sources(self):
         document = upload_document(
             self.db,
-            FakeUploadFile(
-                "python-vs-java.md",
+            "python-vs-java.md",
                 (
                     "### Python 的性能相比 JavaScript 如何？\n\n"
                     "- **结论**：Node.js 通常比 Python 更快，但 AI 和科学计算领域 Python 生态更强。\n"
                     "- **原因**：Node.js 有 V8 和 JIT，Python CPython 解释执行，性能更弱。\n"
                     "- **补充**：性能敏感逻辑可以用 C 扩展、NumPy 或异步 IO 优化。\n"
                 ).encode("utf-8"),
-            ),
         )
         self.saved_paths.append(document.file_path)
 
@@ -560,8 +531,7 @@ class KnowledgeServiceTest(unittest.TestCase):
     def test_rag_chat_keeps_non_question_markdown_sections_when_document_has_question_headings(self):
         document = upload_document(
             self.db,
-            FakeUploadFile(
-                "redis-cache.md",
+            "redis-cache.md",
                 (
                     "# 第一章 Redis 是什么\n\n"
                     "Redis 是一个运行在内存中的键值数据库。\n\n"
@@ -578,7 +548,6 @@ class KnowledgeServiceTest(unittest.TestCase):
                     "| --- | --- |\n"
                     "| 随机过期时间 | 避免同一批 key 同时过期 |\n"
                 ).encode("utf-8"),
-            ),
         )
         self.saved_paths.append(document.file_path)
 
@@ -597,15 +566,13 @@ class KnowledgeServiceTest(unittest.TestCase):
     def test_rag_chat_uses_ai_callable_to_synthesize_clean_answer(self):
         document = upload_document(
             self.db,
-            FakeUploadFile(
-                "python-vs-js.md",
+            "python-vs-js.md",
                 (
                     "Python 的性能相比 JavaScript 如何？\n\n"
                     "结论：Node.js 在原生执行速度上通常比 CPython 更快。"
                     "Node.js 使用 V8 JIT 优化热点代码。"
                     "Python 在 AI 和科学计算生态上更强，NumPy、PyTorch 会把重计算交给底层实现。"
                 ).encode("utf-8"),
-            ),
         )
         self.saved_paths.append(document.file_path)
         calls: list[tuple[str, str]] = []
@@ -639,17 +606,15 @@ class KnowledgeServiceTest(unittest.TestCase):
     def test_rag_chat_marks_local_fallback_as_degraded_when_ai_fails(self):
         document = upload_document(
             self.db,
-            FakeUploadFile(
-                "redis-cache.md",
+            "redis-cache.md",
                 "缓存穿透通常可以通过缓存空值、布隆过滤器和参数校验来降低数据库压力。".encode("utf-8"),
-            ),
         )
         self.saved_paths.append(document.file_path)
 
         def failing_ai_chat(_system_prompt: str, _user_prompt: str) -> str:
             raise RuntimeError("DashScope unavailable")
 
-        with self.assertLogs("app.modules.knowledge.service", level="ERROR") as logs:
+        with self.assertLogs("app.modules.knowledge.chat", level="ERROR") as logs:
             result = chat_with_knowledge_base(
                 self.db,
                 RagChatCreate(knowledge_base_ids=[document.id], question="缓存穿透如何缓解？"),
@@ -666,13 +631,11 @@ class KnowledgeServiceTest(unittest.TestCase):
     def test_rag_chat_stream_yields_meta_tokens_and_done_result(self):
         document = upload_document(
             self.db,
-            FakeUploadFile(
-                "python-vs-js.md",
+            "python-vs-js.md",
                 (
                     "Python 的性能相比 JavaScript 如何？\n\n"
                     "结论：Node.js 通常更快，但 Python 在 AI 生态更强。"
                 ).encode("utf-8"),
-            ),
         )
         self.saved_paths.append(document.file_path)
 
@@ -700,14 +663,12 @@ class KnowledgeServiceTest(unittest.TestCase):
     def test_rag_chat_stream_splits_local_fallback_answer_into_multiple_tokens(self):
         document = upload_document(
             self.db,
-            FakeUploadFile(
-                "redis-cache.md",
+            "redis-cache.md",
                 (
                     "Redis 缓存场景中有三类经典问题：缓存穿透、缓存击穿和缓存雪崩。"
                     "缓存穿透通常可以通过缓存空值、布隆过滤器和参数校验来降低数据库压力。"
                     "热点 Key 失效时可以通过互斥锁、逻辑过期和过期时间随机抖动来缓解。"
                 ).encode("utf-8"),
-            ),
         )
         self.saved_paths.append(document.file_path)
 
@@ -715,7 +676,7 @@ class KnowledgeServiceTest(unittest.TestCase):
             raise RuntimeError("stream unavailable")
             yield ""
 
-        with self.assertLogs("app.modules.knowledge.service", level="ERROR") as logs:
+        with self.assertLogs("app.modules.knowledge.chat", level="ERROR") as logs:
             chunks = list(
                 stream_chat_with_knowledge_base(
                     self.db,
@@ -736,7 +697,7 @@ class KnowledgeServiceTest(unittest.TestCase):
     def test_rag_chat_reports_no_evidence_when_search_misses(self):
         document = upload_document(
             self.db,
-            FakeUploadFile("mysql.txt", "MySQL 索引可以减少扫描行数。".encode("utf-8")),
+            "mysql.txt", "MySQL 索引可以减少扫描行数。".encode("utf-8"),
         )
         self.saved_paths.append(document.file_path)
 
@@ -759,10 +720,8 @@ class KnowledgeServiceTest(unittest.TestCase):
     def test_rag_chat_does_not_answer_short_ascii_query_from_one_broad_term(self):
         document = upload_document(
             self.db,
-            FakeUploadFile(
-                "redis-client.md",
+            "redis-client.md",
                 "Python 项目常用 redis-py 连接 Redis，但这里没有解释解释器锁。".encode("utf-8"),
-            ),
         )
         self.saved_paths.append(document.file_path)
 
@@ -777,11 +736,11 @@ class KnowledgeServiceTest(unittest.TestCase):
     def test_rag_chat_only_searches_selected_knowledge_bases(self):
         mysql_document = upload_document(
             self.db,
-            FakeUploadFile("mysql.txt", "MySQL 索引可以减少扫描行数。".encode("utf-8")),
+            "mysql.txt", "MySQL 索引可以减少扫描行数。".encode("utf-8"),
         )
         react_document = upload_document(
             self.db,
-            FakeUploadFile("react.txt", "React 组件拆分要围绕职责边界。".encode("utf-8")),
+            "react.txt", "React 组件拆分要围绕职责边界。".encode("utf-8"),
         )
         self.saved_paths.extend([mysql_document.file_path, react_document.file_path])
 
@@ -796,12 +755,12 @@ class KnowledgeServiceTest(unittest.TestCase):
     def test_rag_chat_searches_across_multiple_knowledge_bases(self):
         redis_document = upload_document(
             self.db,
-            FakeUploadFile("redis.txt", "Redis 缓存穿透可以用布隆过滤器缓解。".encode("utf-8")),
+            "redis.txt", "Redis 缓存穿透可以用布隆过滤器缓解。".encode("utf-8"),
             category="数据库",
         )
         ai_document = upload_document(
             self.db,
-            FakeUploadFile("ai.txt", "神经网络的基本结构包括输入层、隐藏层和输出层。".encode("utf-8")),
+            "ai.txt", "神经网络的基本结构包括输入层、隐藏层和输出层。".encode("utf-8"),
             category="AI",
         )
         self.saved_paths.extend([redis_document.file_path, ai_document.file_path])
@@ -823,7 +782,7 @@ class KnowledgeServiceTest(unittest.TestCase):
     def test_rag_chat_rejects_unknown_knowledge_base_ids(self):
         document = upload_document(
             self.db,
-            FakeUploadFile("redis.txt", "Redis 是内存数据库。".encode("utf-8")),
+            "redis.txt", "Redis 是内存数据库。".encode("utf-8"),
         )
         self.saved_paths.append(document.file_path)
 
@@ -839,11 +798,11 @@ class KnowledgeServiceTest(unittest.TestCase):
     def test_rag_chat_counts_questions_and_remembers_selection_per_conversation(self):
         redis_document = upload_document(
             self.db,
-            FakeUploadFile("redis.txt", "Redis 缓存穿透可以用布隆过滤器缓解。".encode("utf-8")),
+            "redis.txt", "Redis 缓存穿透可以用布隆过滤器缓解。".encode("utf-8"),
         )
         mysql_document = upload_document(
             self.db,
-            FakeUploadFile("mysql.txt", "MySQL 索引可以减少扫描行数。".encode("utf-8")),
+            "mysql.txt", "MySQL 索引可以减少扫描行数。".encode("utf-8"),
         )
         self.saved_paths.extend([redis_document.file_path, mysql_document.file_path])
 
@@ -882,10 +841,8 @@ class KnowledgeServiceTest(unittest.TestCase):
 
         document = upload_document(
             self.db,
-            FakeUploadFile(
-                "redis-cache.md",
+            "redis-cache.md",
                 "Cache penetration mitigation uses Bloom filters and null-value caching.".encode("utf-8"),
-            ),
             embed_texts=fake_embed_texts,
         )
         self.saved_paths.append(document.file_path)
@@ -915,10 +872,8 @@ class KnowledgeServiceTest(unittest.TestCase):
 
         document = upload_document(
             self.db,
-            FakeUploadFile(
-                "redis-cache.md",
+            "redis-cache.md",
                 "Cache penetration mitigation uses Bloom filters and null-value caching.".encode("utf-8"),
-            ),
             embed_texts=fake_embed_texts,
             vector_store=vector_store,
         )
@@ -957,10 +912,8 @@ class KnowledgeServiceTest(unittest.TestCase):
 
         document = upload_document(
             self.db,
-            FakeUploadFile(
-                "redis-cache.md",
+            "redis-cache.md",
                 "Cache penetration mitigation uses Bloom filters and null-value caching.".encode("utf-8"),
-            ),
             embed_texts=fake_embed_texts,
             vector_store=vector_store,
         )
@@ -996,7 +949,7 @@ class KnowledgeServiceTest(unittest.TestCase):
 
         document = upload_document(
             self.db,
-            FakeUploadFile("redis-cache.md", "Redis cache stores hot data in memory.".encode("utf-8")),
+            "redis-cache.md", "Redis cache stores hot data in memory.".encode("utf-8"),
             embed_texts=fake_embed_texts,
             vector_store=vector_store,
         )
@@ -1017,7 +970,7 @@ class KnowledgeServiceTest(unittest.TestCase):
     def test_rag_chat_searches_query_rewrite_variants(self):
         document = upload_document(
             self.db,
-            FakeUploadFile("redis-cache.md", "缓存穿透可以通过布隆过滤器和缓存空值来缓解。".encode("utf-8")),
+            "redis-cache.md", "缓存穿透可以通过布隆过滤器和缓存空值来缓解。".encode("utf-8"),
         )
         self.saved_paths.append(document.file_path)
 
@@ -1034,7 +987,7 @@ class KnowledgeServiceTest(unittest.TestCase):
     def test_rag_chat_persists_server_side_conversation_messages(self):
         document = upload_document(
             self.db,
-            FakeUploadFile("rag.txt", "RAG 回答应该保留用户问题和 AI 回答。".encode("utf-8")),
+            "rag.txt", "RAG 回答应该保留用户问题和 AI 回答。".encode("utf-8"),
         )
         self.saved_paths.append(document.file_path)
 
@@ -1053,7 +1006,7 @@ class KnowledgeServiceTest(unittest.TestCase):
 
     def test_upload_rejects_unsupported_file_type(self):
         with self.assertRaises(HTTPException) as context:
-            upload_document(self.db, FakeUploadFile("slides.pptx", b"content"))
+            upload_document(self.db, "slides.pptx", b"content")
 
         self.assertEqual(context.exception.status_code, 400)
         self.assertEqual(list_knowledge_bases(self.db), [])

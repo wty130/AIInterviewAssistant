@@ -228,7 +228,8 @@ def _build_bullet_list(items: list[str], styles: dict[str, ParagraphStyle]) -> T
 
 
 def _styled_table(rows: list[list[Any]], col_widths: list[float], has_header: bool = False) -> Table:
-    table = Table(rows, colWidths=col_widths, hAlign="LEFT")
+    # splitInRow lets a cell taller than a page (e.g. a long interview answer) continue on the next page.
+    table = Table(rows, colWidths=col_widths, hAlign="LEFT", splitInRow=1)
     commands = [
         ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#cbd5e1")),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),

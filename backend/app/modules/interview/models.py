@@ -1,14 +1,10 @@
-from datetime import datetime, timezone
 import uuid
 
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, JSON, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import relationship
 
+from app.common.utils import utc_now
 from app.core.database import Base
-
-
-def get_utc_now():
-    return datetime.now(timezone.utc)
 
 
 class InterviewSession(Base):
@@ -29,8 +25,8 @@ class InterviewSession(Base):
     current_question_index = Column(Integer, nullable=False, default=0)
     overall_score = Column(Integer, nullable=True)
     summary = Column(Text, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=get_utc_now)
-    updated_at = Column(DateTime(timezone=True), default=get_utc_now, onupdate=get_utc_now)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
     questions = relationship(
         "InterviewQuestion",
@@ -64,7 +60,7 @@ class InterviewQuestion(Base):
     difficulty = Column(String(50), nullable=False)
     reference_points_json = Column(JSON, nullable=True)
     sort_order = Column(Integer, nullable=False, default=0)
-    created_at = Column(DateTime(timezone=True), default=get_utc_now)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
 
     session = relationship("InterviewSession", back_populates="questions")
     answers = relationship(
@@ -88,7 +84,7 @@ class InterviewAnswer(Base):
     strengths_json = Column(JSON, nullable=True)
     weaknesses_json = Column(JSON, nullable=True)
     follow_up_question = Column(Text, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=get_utc_now)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
 
     session = relationship("InterviewSession", back_populates="answers")
     question = relationship("InterviewQuestion", back_populates="answers")
@@ -102,7 +98,7 @@ class InterviewReport(Base):
     session_id = Column(String(36), ForeignKey("interview_sessions.id", ondelete="CASCADE"), nullable=False)
     overall_score = Column(Integer, nullable=True)
     report_json = Column(JSON, nullable=False, default=dict)
-    created_at = Column(DateTime(timezone=True), default=get_utc_now)
-    updated_at = Column(DateTime(timezone=True), default=get_utc_now, onupdate=get_utc_now)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
     session = relationship("InterviewSession", back_populates="report")

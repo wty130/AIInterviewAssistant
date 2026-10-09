@@ -1,3 +1,4 @@
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
@@ -5,15 +6,22 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.core.config import settings
+from app.core.logging import configure_logging
 from app.modules.interview.router import router as interview_router
 from app.modules.knowledge.router import resume_unfinished_processing
 from app.modules.knowledge.router import router as knowledge_router
+from app.modules.resume.router import resume_unfinished_analyses
 from app.modules.resume.router import router as resume_router
+
+configure_logging()
+logger = logging.getLogger("app.main")
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    logger.info("Starting %s (env=%s)", settings.app_name, settings.app_env)
     resume_unfinished_processing()
+    resume_unfinished_analyses()
     yield
 
 
@@ -59,12 +67,15 @@ async def http_exception_handler(_request: Request, exc: HTTPException):
 
 
 @app.exception_handler(Exception)
-async def unhandled_exception_handler(_request: Request, exc: Exception):
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+    # Internal error details help while developing but must not leak to users elsewhere.
+    message = f"Server error: {exc}" if settings.is_development else "服务器内部错误，请稍后重试"
     return JSONResponse(
         status_code=500,
         content={
             "code": 500,
-            "message": f"Server error: {exc}",
+            "message": message,
             "data": None,
         },
     )
