@@ -35,6 +35,7 @@ import remarkGfm from 'remark-gfm'
 import { chatWithKnowledgeBaseStream, listKnowledgeBases } from '../api/knowledge'
 import { KnowledgeInterviewDialog } from '../components/KnowledgeInterviewDialog'
 import type { KnowledgeBase, RagChatResult, RagSource } from '../types/knowledge'
+import { formatFileSize } from '../utils/format'
 
 const UNCATEGORIZED_LABEL = '未分类'
 
@@ -67,7 +68,6 @@ export function AssistantPage({ onOpenKnowledge, onInterviewCreated }: Assistant
   const [baseQuery, setBaseQuery] = useState('')
   const [interviewBases, setInterviewBases] = useState<KnowledgeBase[] | null>(null)
   const [question, setQuestion] = useState('')
-  const [result, setResult] = useState<RagChatResult | null>(null)
   const [messages, setMessages] = useState<AssistantMessage[]>([])
   const [conversations, setConversations] = useState<LocalConversation[]>([])
   const [activeConversationId, setActiveConversationId] = useState('')
@@ -157,7 +157,6 @@ export function AssistantPage({ onOpenKnowledge, onInterviewCreated }: Assistant
     setIsAsking(true)
     setError(null)
     setQuestion('')
-    setResult(pendingResult)
     setMessages((current) => [
       ...current,
       {
@@ -183,18 +182,6 @@ export function AssistantPage({ onOpenKnowledge, onInterviewCreated }: Assistant
         },
         {
           onMeta: (meta) => {
-            setResult((current) =>
-              current
-                ? {
-                    ...current,
-                    conversation_id: meta.conversation_id || current.conversation_id,
-                    has_evidence: meta.has_evidence,
-                    degraded: Boolean(meta.degraded),
-                    answer_source: meta.answer_source || current.answer_source,
-                    error_type: meta.error_type ?? current.error_type,
-                  }
-                : current,
-            )
             setMessages((current) =>
               current.map((message) =>
                 message.id === assistantMessageId && message.result
@@ -214,14 +201,6 @@ export function AssistantPage({ onOpenKnowledge, onInterviewCreated }: Assistant
             )
           },
           onToken: (chunk) => {
-            setResult((current) =>
-              current
-                ? {
-                    ...current,
-                    answer: `${current.answer}${chunk}`,
-                  }
-                : current,
-            )
             setMessages((current) =>
               current.map((message) =>
                 message.id === assistantMessageId && message.result
@@ -249,7 +228,6 @@ export function AssistantPage({ onOpenKnowledge, onInterviewCreated }: Assistant
         subtitle: cleanResult.degraded ? 'AI 服务降级' : cleanResult.has_evidence ? '已命中资料' : '未命中资料',
         result: cleanResult,
       }
-      setResult(cleanResult)
       setMessages((current) =>
         current.map((message) =>
           message.id === assistantMessageId
@@ -294,7 +272,6 @@ export function AssistantPage({ onOpenKnowledge, onInterviewCreated }: Assistant
 
   function handleConversationSelect(conversation: LocalConversation) {
     setActiveConversationId(conversation.id)
-    setResult(conversation.result)
     setQuestion(conversation.result.question)
     setMessages(buildMessagesFromResult(conversation.result))
   }
@@ -319,7 +296,6 @@ export function AssistantPage({ onOpenKnowledge, onInterviewCreated }: Assistant
   function startNewConversation() {
     setActiveConversationId('')
     setQuestion('')
-    setResult(null)
     setMessages([])
   }
 
@@ -802,11 +778,6 @@ function groupByCategory(bases: KnowledgeBase[]) {
     .map(([name, groupBases]) => ({ name, bases: groupBases }))
 }
 
-function formatFileSize(size: number) {
-  if (size < 1024) return `${size} B`
-  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
-  return `${(size / 1024 / 1024).toFixed(1)} MB`
-}
 
 function buildMessagesFromResult(result: RagChatResult): AssistantMessage[] {
   return [

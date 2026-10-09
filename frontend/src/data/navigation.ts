@@ -31,26 +31,3 @@ export const menuGroups: MenuGroup[] = [
     ],
   },
 ]
-
-export const pageMeta: Record<ViewKey, { title: string; description: string }> = {
-  upload: {
-    title: '上传简历',
-    description: '上传 PDF、DOC、DOCX 或 TXT 简历，后续会接入解析和 AI 分析。',
-  },
-  library: {
-    title: '简历库',
-    description: '管理您已上传和分析过的所有简历及面试记录',
-  },
-  interviews: {
-    title: '面试记录',
-    description: '查看模拟面试历史、追问和复盘结果',
-  },
-  knowledge: {
-    title: '知识库管理',
-    description: '管理技术文档，后续用于知识库问答',
-  },
-  assistant: {
-    title: '问答助手',
-    description: '基于知识库进行问答，后续接入 RAG 能力',
-  },
-}

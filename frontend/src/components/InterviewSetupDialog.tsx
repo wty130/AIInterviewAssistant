@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import {
   Alert,
   Button,
@@ -43,39 +43,21 @@ interface InterviewSetupDialogProps {
   }) => void | Promise<void>
 }
 
-export function InterviewSetupDialog({
-  source,
-  open,
-  isSubmitting,
-  error,
-  onClose,
-  onSubmit,
-}: InterviewSetupDialogProps) {
+export function InterviewSetupDialog(props: InterviewSetupDialogProps) {
+  const { open, isSubmitting, onClose } = props
+  return (
+    <Dialog open={open} onClose={isSubmitting ? undefined : onClose} fullWidth maxWidth="sm">
+      {/* Dialog children unmount when closed, so each opening starts a fresh form. */}
+      <InterviewSetupForm {...props} />
+    </Dialog>
+  )
+}
+
+function InterviewSetupForm({ source, isSubmitting, error, onClose, onSubmit }: InterviewSetupDialogProps) {
   const [targetRole, setTargetRole] = useState(DEFAULT_TARGET_ROLE)
   const [difficulty, setDifficulty] = useState<InterviewDifficulty>(DEFAULT_DIFFICULTY)
   const [questionCount, setQuestionCount] = useState(DEFAULT_QUESTION_COUNT)
   const [followUpCount, setFollowUpCount] = useState(DEFAULT_FOLLOW_UP_COUNT)
-
-  function resetForm() {
-    setTargetRole(DEFAULT_TARGET_ROLE)
-    setDifficulty(DEFAULT_DIFFICULTY)
-    setQuestionCount(DEFAULT_QUESTION_COUNT)
-    setFollowUpCount(DEFAULT_FOLLOW_UP_COUNT)
-  }
-
-  useEffect(() => {
-    if (open) {
-      setTargetRole(DEFAULT_TARGET_ROLE)
-      setDifficulty(DEFAULT_DIFFICULTY)
-      setQuestionCount(DEFAULT_QUESTION_COUNT)
-      setFollowUpCount(DEFAULT_FOLLOW_UP_COUNT)
-    }
-  }, [open, source?.name])
-
-  function handleClose() {
-    resetForm()
-    onClose()
-  }
 
   async function handleSubmit() {
     await onSubmit({
@@ -87,7 +69,7 @@ export function InterviewSetupDialog({
   }
 
   return (
-    <Dialog open={open} onClose={isSubmitting ? undefined : handleClose} fullWidth maxWidth="sm">
+    <>
       <DialogTitle>开始模拟面试</DialogTitle>
       <DialogContent>
         <Stack spacing={3} sx={{ pt: 1 }}>
@@ -152,11 +134,11 @@ export function InterviewSetupDialog({
         </Stack>
       </DialogContent>
       <DialogActions>
-        <Button onClick={handleClose} disabled={isSubmitting}>取消</Button>
+        <Button onClick={onClose} disabled={isSubmitting}>取消</Button>
         <Button onClick={handleSubmit} disabled={isSubmitting || !source} variant="contained">
           创建面试
         </Button>
       </DialogActions>
-    </Dialog>
+    </>
   )
 }

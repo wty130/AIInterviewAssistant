@@ -16,27 +16,12 @@
   overflow-x: hidden;
 }
 
-.feature-placeholder {
+.page-loading {
   min-height: 360px;
   display: grid;
   place-items: center;
-  border: 1px solid #cfd8e6;
-  border-radius: 14px;
-  color: #7d8fa8;
-  text-align: center;
-  box-shadow: none;
 }
 
-.feature-placeholder strong {
-  display: block;
-  color: #26344a;
-  font-size: 22px;
-  font-weight: 900;
-}
-
-.feature-placeholder span {
-  display: block;
-  margin-top: 8px;
-  font-size: 15px;
-  font-weight: 600;
+.page-error {
+  padding-top: 24px;
 }

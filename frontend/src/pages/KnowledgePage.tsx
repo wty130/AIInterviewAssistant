@@ -39,6 +39,8 @@ import {
 } from '../api/knowledge'
 import { KnowledgeInterviewDialog } from '../components/KnowledgeInterviewDialog'
 import type { KnowledgeBase } from '../types/knowledge'
+import { saveFile } from '../api/http'
+import { formatDateTime, formatFileSize } from '../utils/format'
 
 interface KnowledgePageProps {
   onOpenAssistant?: () => void
@@ -52,7 +54,7 @@ const ALL_CATEGORIES = '__all__'
 const UNCATEGORIZED = '__uncategorized__'
 
 const knowledgeDocumentAccept =
-  '.pdf,.docx,.txt,.md,.markdown,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/markdown,text/x-markdown'
+  '.pdf,.doc,.docx,.txt,.md,.markdown,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/markdown,text/x-markdown'
 
 export function KnowledgePage({ onOpenAssistant, onInterviewCreated }: KnowledgePageProps) {
   const [bases, setBases] = useState<KnowledgeBase[]>([])
@@ -153,13 +155,7 @@ export function KnowledgePage({ onOpenAssistant, onInterviewCreated }: Knowledge
   async function handleDownload(knowledgeBase: KnowledgeBase) {
     setError(null)
     try {
-      const download = await downloadKnowledgeBase(knowledgeBase.id)
-      const url = URL.createObjectURL(download.blob)
-      const link = window.document.createElement('a')
-      link.href = url
-      link.download = download.filename || knowledgeBase.file_name
-      link.click()
-      URL.revokeObjectURL(url)
+      saveFile(await downloadKnowledgeBase(knowledgeBase.id, knowledgeBase.file_name))
     } catch (downloadError) {
       setError(downloadError instanceof Error ? downloadError.message : '下载知识库文件失败')
     }
@@ -296,7 +292,7 @@ export function KnowledgePage({ onOpenAssistant, onInterviewCreated }: Knowledge
               <Typography component="strong">{bases.length === 0 ? '暂无知识库' : '没有符合条件的知识库'}</Typography>
               <Typography component="span">
                 {bases.length === 0
-                  ? '上传 PDF、DOCX、TXT 或 Markdown 文件，每个文件会成为一个知识库。'
+                  ? '上传 PDF、DOC、DOCX、TXT 或 Markdown 文件，每个文件会成为一个知识库。'
                   : '换个关键词或分类试试。'}
               </Typography>
             </Box>
@@ -490,7 +486,7 @@ function UploadKnowledgeBaseDialog({
             <input hidden type="file" accept={knowledgeDocumentAccept} onChange={handleFileChange} />
           </Button>
           <Typography component="span" className="knowledge-form-hint">
-            {file ? `${file.name} · ${formatFileSize(file.size)}` : '支持 PDF、DOCX、TXT、Markdown'}
+            {file ? `${file.name} · ${formatFileSize(file.size)}` : '支持 PDF、DOC、DOCX、TXT、Markdown'}
           </Typography>
           <TextField
             label="知识库名称"
@@ -686,18 +682,4 @@ function stripExtension(fileName: string) {
   return fileName.replace(/\.[^.]*$/, '') || fileName
 }
 
-function formatFileSize(size: number) {
-  if (size < 1024) return `${size} B`
-  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
-  return `${(size / 1024 / 1024).toFixed(1)} MB`
-}
 
-function formatDateTime(value: string) {
-  return new Intl.DateTimeFormat('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(new Date(value))
-}

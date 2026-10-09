@@ -1,21 +1,5 @@
 import type { KnowledgeBase, KnowledgeBaseUploadResult, RagChatResult } from '../types/knowledge'
-
-interface ApiResponse<T> {
-  code: number
-  message: string
-  data: T
-}
-
-interface ApiErrorResponse {
-  code?: number
-  message?: string
-  detail?: string | Array<{ msg?: string }>
-}
-
-interface KnowledgeBaseDownload {
-  blob: Blob
-  filename: string
-}
+import { downloadFile, postJson, requestJson, type ApiErrorMessages, type FileDownload } from './http'
 
 interface RagChatPayload {
   knowledge_base_ids: string[]
@@ -25,23 +9,16 @@ interface RagChatPayload {
 
 const API_URL = '/api'
 
-export async function listKnowledgeBases(signal?: AbortSignal): Promise<KnowledgeBase[]> {
-  const response = await fetch(`${API_URL}/knowledge-bases`, { signal })
-
-  const result = (await response.json().catch(() => null)) as
-    | ApiResponse<KnowledgeBase[]>
-    | ApiErrorResponse
-    | null
-
-  if (!response.ok || !isApiSuccess(result) || !Array.isArray(result.data)) {
-    throw new Error(resolveKnowledgeError(result))
-  }
-
-  return result.data
+const messages: ApiErrorMessages = {
+  unreachable: '知识库接口请求失败，请检查后端服务是否正常',
+  fallback: '知识库接口请求失败，请稍后重试',
 }
 
+export function listKnowledgeBases(signal?: AbortSignal): Promise<KnowledgeBase[]> {
+  return requestJson<KnowledgeBase[]>(`${API_URL}/knowledge-bases`, { signal }, messages)
+}
 
-export async function uploadKnowledgeBase(
+export function uploadKnowledgeBase(
   file: File,
   options: { name?: string; category?: string } = {},
 ): Promise<KnowledgeBaseUploadResult> {
@@ -50,106 +27,32 @@ export async function uploadKnowledgeBase(
   if (options.name?.trim()) formData.append('name', options.name.trim())
   if (options.category?.trim()) formData.append('category', options.category.trim())
 
-  const response = await fetch(`${API_URL}/knowledge-bases/upload`, {
-    method: 'POST',
-    body: formData,
-  })
-
-  const result = (await response.json().catch(() => null)) as
-    | ApiResponse<KnowledgeBaseUploadResult>
-    | ApiErrorResponse
-    | null
-
-  if (!response.ok || !isApiSuccess(result)) {
-    throw new Error(resolveKnowledgeError(result))
-  }
-
-  return result.data
+  return requestJson<KnowledgeBaseUploadResult>(
+    `${API_URL}/knowledge-bases/upload`,
+    { method: 'POST', body: formData },
+    messages,
+  )
 }
 
 /** `category: ''` clears the category. Omitted fields are left unchanged. */
-export async function updateKnowledgeBase(
+export function updateKnowledgeBase(
   knowledgeBaseId: string,
   payload: { name?: string; category?: string },
 ): Promise<KnowledgeBase> {
-  const response = await fetch(`${API_URL}/knowledge-bases/${knowledgeBaseId}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  })
-
-  const result = (await response.json().catch(() => null)) as
-    | ApiResponse<KnowledgeBase>
-    | ApiErrorResponse
-    | null
-
-  if (!response.ok || !isApiSuccess(result)) {
-    throw new Error(resolveKnowledgeError(result))
-  }
-
-  return result.data
+  return postJson<KnowledgeBase>(`${API_URL}/knowledge-bases/${knowledgeBaseId}`, payload, messages, 'PATCH')
 }
 
-export async function downloadKnowledgeBase(knowledgeBaseId: string): Promise<KnowledgeBaseDownload> {
-  const response = await fetch(`${API_URL}/knowledge-bases/${knowledgeBaseId}/download`)
-
-  if (!response.ok) {
-    const result = (await response.json().catch(() => null)) as ApiErrorResponse | null
-    throw new Error(resolveKnowledgeError(result))
-  }
-
-  return {
-    blob: await response.blob(),
-    filename: resolveDownloadFilename(response.headers.get('content-disposition')),
-  }
+export function downloadKnowledgeBase(knowledgeBaseId: string, defaultFilename = 'knowledge-base'): Promise<FileDownload> {
+  return downloadFile(`${API_URL}/knowledge-bases/${knowledgeBaseId}/download`, defaultFilename, messages)
 }
 
 export async function deleteKnowledgeBase(knowledgeBaseId: string): Promise<void> {
-  const response = await fetch(`${API_URL}/knowledge-bases/${knowledgeBaseId}`, {
-    method: 'DELETE',
-  })
-
-  const result = (await response.json().catch(() => null)) as ApiResponse<null> | ApiErrorResponse | null
-
-  if (!response.ok || !isApiSuccess(result)) {
-    throw new Error(resolveKnowledgeError(result))
-  }
+  await requestJson<null>(`${API_URL}/knowledge-bases/${knowledgeBaseId}`, { method: 'DELETE' }, messages)
 }
 
-export async function reindexKnowledgeBase(knowledgeBaseId: string): Promise<KnowledgeBase> {
-  const response = await fetch(`${API_URL}/knowledge-bases/${knowledgeBaseId}/reindex`, {
-    method: 'POST',
-  })
-
-  const result = (await response.json().catch(() => null)) as
-    | ApiResponse<KnowledgeBase>
-    | ApiErrorResponse
-    | null
-
-  if (!response.ok || !isApiSuccess(result)) {
-    throw new Error(resolveKnowledgeError(result))
-  }
-
-  return result.data
-}
-
-export async function chatWithKnowledgeBase(payload: RagChatPayload): Promise<RagChatResult> {
-  const response = await fetch(`${API_URL}/rag/chat`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  })
-
-  const result = (await response.json().catch(() => null)) as
-    | ApiResponse<RagChatResult>
-    | ApiErrorResponse
-    | null
-
-  if (!response.ok || !isApiSuccess(result)) {
-    throw new Error(resolveKnowledgeError(result))
-  }
-
-  return result.data
+/** Queue reprocessing; the returned knowledge base is in its "parsing" state. */
+export function reindexKnowledgeBase(knowledgeBaseId: string): Promise<KnowledgeBase> {
+  return requestJson<KnowledgeBase>(`${API_URL}/knowledge-bases/${knowledgeBaseId}/reindex`, { method: 'POST' }, messages)
 }
 
 export async function chatWithKnowledgeBaseStream(
@@ -268,44 +171,4 @@ function parseSseBlock(block: string): { event: string; data: unknown } | null {
   } catch {
     return { event, data: dataText }
   }
-}
-
-function isApiSuccess<T>(result: ApiResponse<T> | ApiErrorResponse | null): result is ApiResponse<T> {
-  return Boolean(result && result.code === 0 && 'data' in result)
-}
-
-function resolveKnowledgeError(result: ApiResponse<unknown> | ApiErrorResponse | null): string {
-  if (!result) {
-    return '知识库接口请求失败，请检查后端服务是否正常'
-  }
-
-  if (result.message) {
-    return result.message
-  }
-
-  const detail = 'detail' in result ? result.detail : undefined
-  if (typeof detail === 'string') {
-    return detail
-  }
-
-  const firstDetail = detail?.find((item) => item.msg)
-  return firstDetail?.msg || '知识库接口请求失败，请稍后重试'
-}
-
-function resolveDownloadFilename(contentDisposition: string | null): string {
-  if (!contentDisposition) {
-    return 'knowledge-base'
-  }
-
-  const encodedMatch = contentDisposition.match(/filename\*=UTF-8''([^;]+)/i)
-  if (encodedMatch?.[1]) {
-    try {
-      return decodeURIComponent(encodedMatch[1])
-    } catch {
-      return encodedMatch[1]
-    }
-  }
-
-  const fallbackMatch = contentDisposition.match(/filename="([^"]+)"/i)
-  return fallbackMatch?.[1] || 'knowledge-base'
 }
