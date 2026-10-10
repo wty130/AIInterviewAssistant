@@ -13,6 +13,7 @@ from app.core.config import settings
 from app.modules.ai.client import chat_json
 from app.modules.ai.interview_prompts import (
     INTERVIEW_SYSTEM_PROMPT,
+    VOICE_QUESTION_REQUIREMENT,
     build_answer_evaluation_prompt,
     build_follow_up_prompt,
     build_interview_questions_prompt,
@@ -160,6 +161,7 @@ def create_interview_session(db: Session, payload: InterviewCreate) -> Interview
 
     session = InterviewSession(
         skill_id=skill.id if skill else None,
+        mode=payload.mode,
         resume_id=resume.id if resume else None,
         knowledge_base_ids=[knowledge_base.id for knowledge_base in knowledge_bases] or None,
         source_title=_build_source_title(skill, knowledge_bases, resume),
@@ -207,6 +209,7 @@ def restart_interview_session(db: Session, session_id: str) -> InterviewSessionO
         db,
         InterviewCreate(
             skill_id=session.skill_id,
+            mode=session.mode or "text",
             resume_id=session.resume_id,
             knowledge_base_ids=session.knowledge_base_ids or [],
             target_role=session.target_role,
@@ -419,6 +422,8 @@ def _collect_questions(
             break
 
         prompt, default_category = _build_question_prompt(session, source, missing, history.prompt_questions())
+        if session.mode == "voice":
+            prompt += VOICE_QUESTION_REQUIREMENT
         is_local_fallback = False
         try:
             result = ai_chat(INTERVIEW_SYSTEM_PROMPT, prompt)
@@ -1238,6 +1243,7 @@ def _session_to_out(session: InterviewSession) -> InterviewSessionOut:
     return InterviewSessionOut(
         id=session.id,
         skill_id=session.skill_id,
+        mode=session.mode or "text",
         resume_id=session.resume_id,
         knowledge_base_ids=session.knowledge_base_ids or [],
         source_title=session.source_title,

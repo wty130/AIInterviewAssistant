@@ -26,6 +26,10 @@ class InterviewSession(Base):
     # Set when the interview is planned by duration: [{stage, label, minutes, question_count}].
     duration_minutes = Column(Integer, nullable=True)
     stage_plan_json = Column(JSON, nullable=True)
+    # text: typed answers; voice: a real-time call where the interviewer speaks the questions.
+    mode = Column(String(10), nullable=False, default="text")
+    # The current voice call: {room_id, user_id, agent_user_id, task_id}.
+    voice_state_json = Column(JSON, nullable=True)
     status = Column(String(50), nullable=False, default="created")
     current_question_index = Column(Integer, nullable=False, default=0)
     overall_score = Column(Integer, nullable=True)

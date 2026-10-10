@@ -28,6 +28,16 @@ class Settings(BaseSettings):
     ai_request_timeout_seconds: int = Field(default=60, ge=5)
     ai_local_fallback_enabled: bool = True
     database_url: str = "postgresql://postgres:postgres@localhost:5432/ai_interview"
+    # Voice interviews run on Volcengine RTC conversational AI; all four credentials are required.
+    volc_rtc_app_id: str = ""
+    volc_rtc_app_key: str = ""
+    volc_access_key_id: str = ""
+    volc_secret_access_key: str = ""
+    # Public HTTPS address of this backend (e.g. an ngrok domain); Volcengine calls /api/voice/llm on it.
+    voice_public_base_url: str = ""
+    voice_tts_voice_type: str = "zh_female_linjianvhai_moon_bigtts"
+    # Silence (ms) that ends the candidate's turn; interview answers need longer pauses than chit-chat.
+    voice_silence_ms: int = Field(default=2000, ge=500, le=2999)
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -43,6 +53,18 @@ class Settings(BaseSettings):
     def local_ai_fallback_active(self) -> bool:
         """Answer with simplified local results when the AI model fails; development only."""
         return self.ai_local_fallback_enabled and self.is_development
+
+    @property
+    def voice_interview_enabled(self) -> bool:
+        return all(
+            (
+                self.volc_rtc_app_id,
+                self.volc_rtc_app_key,
+                self.volc_access_key_id,
+                self.volc_secret_access_key,
+                self.voice_public_base_url,
+            )
+        )
 
     @property
     def project_root(self) -> Path:

@@ -14,7 +14,7 @@ select = ["F", "E", "W", "B", "I"]
 
 [tool.ruff.lint.flake8-bugbear]
 # FastAPI declares dependencies and form fields through default arguments.
-extend-immutable-calls = ["fastapi.Depends", "fastapi.File", "fastapi.Form", "fastapi.Query"]
+extend-immutable-calls = ["fastapi.Body", "fastapi.Depends", "fastapi.File", "fastapi.Form", "fastapi.Header", "fastapi.Query"]
 
 [tool.ruff.lint.isort]
 # The migrations folder is named "alembic"; the import refers to the library.

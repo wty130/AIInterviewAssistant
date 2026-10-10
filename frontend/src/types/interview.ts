@@ -14,6 +14,17 @@ export type RubricKey =
 export type RubricScores = Partial<Record<RubricKey, number>>
 
 export type InterviewStage = 'intro' | 'technical' | 'project' | 'reverse'
+/** text: typed answers; voice: a real-time call where the interviewer speaks the questions. */
+export type InterviewMode = 'text' | 'voice'
+
+/** What the browser needs to join the RTC room of a voice interview. */
+export interface VoiceCall {
+  app_id: string
+  room_id: string
+  user_id: string
+  token: string
+  agent_user_id: string
+}
 
 /** One stage of a duration-planned interview. */
 export interface StagePlanItem {
@@ -36,6 +47,7 @@ export interface InterviewSession {
   id: string
   /** Interview direction; may be combined with a resume or knowledge bases. */
   skill_id: string | null
+  mode: InterviewMode | string
   /** Set for resume-based interviews; knowledge base interviews use knowledge_base_ids instead. */
   resume_id: string | null
   knowledge_base_ids: string[]
@@ -141,6 +153,7 @@ export interface InterviewReport {
 /** Provide a skill_id (with duration_minutes), or exactly one of resume_id and knowledge_base_ids. */
 export interface CreateInterviewPayload {
   skill_id?: string
+  mode?: InterviewMode
   duration_minutes?: number
   resume_id?: string
   knowledge_base_ids?: string[]

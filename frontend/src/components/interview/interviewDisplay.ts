@@ -24,8 +24,8 @@ export function isKnowledgeSession(session: InterviewSession) {
 }
 
 export function getSessionKindLabel(session: InterviewSession) {
-  if (session.skill_id) return '专项面试'
-  return isKnowledgeSession(session) ? '知识库面试' : '简历面试'
+  const kind = session.skill_id ? '专项面试' : isKnowledgeSession(session) ? '知识库面试' : '简历面试'
+  return session.mode === 'voice' ? `${kind} · 语音` : kind
 }
 
 export function getSourceName(session: InterviewSession, resumeNameById: Map<string, string>) {

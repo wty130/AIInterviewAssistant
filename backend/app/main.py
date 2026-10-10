@@ -13,6 +13,7 @@ from app.modules.knowledge.router import resume_unfinished_processing
 from app.modules.knowledge.router import router as knowledge_router
 from app.modules.resume.router import resume_unfinished_analyses
 from app.modules.resume.router import router as resume_router
+from app.modules.voice.router import router as voice_router
 
 configure_logging()
 logger = logging.getLogger("app.main")
@@ -53,6 +54,7 @@ async def health_check():
 
 app.include_router(resume_router, prefix="/api/resumes", tags=["resumes"])
 app.include_router(interview_router, prefix="/api/interviews", tags=["interviews"])
+app.include_router(voice_router, prefix="/api", tags=["voice"])
 app.include_router(knowledge_router, prefix="/api", tags=["knowledge"])
 
 

@@ -23,6 +23,9 @@ importers:
       '@nanostores/react':
         specifier: ^1.1.0
         version: 1.1.0(nanostores@1.4.0)(react@19.2.7)
+      '@volcengine/rtc':
+        specifier: 4.68.1
+        version: 4.68.1
       echarts:
         specifier: ^6.1.0
         version: 6.1.0
@@ -716,6 +719,9 @@ packages:
       babel-plugin-react-compiler:
         optional: true
 
+  '@volcengine/rtc@4.68.1':
+    resolution: {integrity: sha512-+S08IaTuouwG5B+aWAnC2PYvQcKimMIIFngtMrYTLgghHW5vCa96Tiq1vdkXK6QRKCB04W1ec8qrPM2ESSU96A==}
+
   acorn-jsx@5.3.2:
     resolution: {integrity: sha512-rq9s+JNhf0IChjtDXxllJ7g41oZk5SlXtp0LHwyA5cejwn7vKmKp4pPri6YEePv2PU65sAsegbXtIinmDFDXgQ==}
     peerDependencies:
@@ -919,6 +925,9 @@ packages:
   esutils@2.0.3:
     resolution: {integrity: sha512-kVscqXk4OCp68SZ0dkgEKVi6/8ij300KBWTJq32P/dYeWTSwK41WyTxalN1eRmA5Z9UU/LX9D7FWSmV9SAYx6g==}
     engines: {node: '>=0.10.0'}
+
+  eventemitter3@4.0.7:
+    resolution: {integrity: sha512-8guHBZCwKnFhYdHr2ysuRWErTwhoN2X8XELRlrRwpmfeY2jjuUN4taQMsULKUVo1K4DvZl+0pgfyoysHxvmvEw==}
 
   extend@3.0.2:
     resolution: {integrity: sha512-fjquC59cD7CyW6urNXK0FBufkZcoiGG80wTuPujX590cB5Ttln20E2UB4S/WARVqhXffZl2LNgS+gQdPIIim/g==}
@@ -2300,6 +2309,10 @@ snapshots:
       '@rolldown/pluginutils': 1.0.1
       vite: 8.0.16(sass@1.101.0)
 
+  '@volcengine/rtc@4.68.1':
+    dependencies:
+      eventemitter3: 4.0.7
+
   acorn-jsx@5.3.2(acorn@8.17.0):
     dependencies:
       acorn: 8.17.0
@@ -2508,6 +2521,8 @@ snapshots:
   estree-util-is-identifier-name@3.0.0: {}
 
   esutils@2.0.3: {}
+
+  eventemitter3@4.0.7: {}
 
   extend@3.0.2: {}
 

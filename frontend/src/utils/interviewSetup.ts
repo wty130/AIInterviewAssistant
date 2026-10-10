@@ -1,6 +1,7 @@
-import type { CreateInterviewPayload, InterviewDifficulty } from '../types/interview'
+import type { CreateInterviewPayload, InterviewDifficulty, InterviewMode } from '../types/interview'
 
 export interface InterviewSetupValues {
+  mode: InterviewMode
   skillId: string | null
   targetRole: string
   difficulty: InterviewDifficulty
@@ -16,6 +17,7 @@ export function toCreatePayload(
   return {
     ...source,
     skill_id: values.skillId ?? undefined,
+    mode: values.mode,
     target_role: values.targetRole,
     difficulty: values.difficulty,
     duration_minutes: values.durationMinutes,

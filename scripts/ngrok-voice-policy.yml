@@ -1,0 +1,8 @@
+# Only the voice interview LLM callback is reachable through the tunnel; everything else is denied.
+on_http_request:
+  - expressions:
+      - "req.url.path != '/api/voice/llm'"
+    actions:
+      - type: deny
+        config:
+          status_code: 403

@@ -15,10 +15,12 @@ import {
   Slider,
   Stack,
   TextField,
+  ToggleButton,
+  ToggleButtonGroup,
   Typography,
 } from '@mui/material'
-import { getStagePlan, listInterviewSkills } from '../api/interview'
-import type { InterviewDifficulty, InterviewSkill, StagePlanItem } from '../types/interview'
+import { getStagePlan, getVoiceInterviewConfig, listInterviewSkills } from '../api/interview'
+import type { InterviewDifficulty, InterviewMode, InterviewSkill, StagePlanItem } from '../types/interview'
 import type { InterviewSetupValues } from '../utils/interviewSetup'
 
 const DEFAULT_TARGET_ROLE = 'Python 后端开发'
@@ -70,6 +72,8 @@ function InterviewSetupForm({ source, isSubmitting, error, onClose, onSubmit }: 
   const [skillsError, setSkillsError] = useState<string | null>(null)
   const [isSkillsLoading, setIsSkillsLoading] = useState(true)
   const [skillId, setSkillId] = useState(NO_SKILL)
+  const [mode, setMode] = useState<InterviewMode>('text')
+  const [isVoiceEnabled, setIsVoiceEnabled] = useState(false)
   const [targetRole, setTargetRole] = useState(DEFAULT_TARGET_ROLE)
   const [isRoleEdited, setIsRoleEdited] = useState(false)
   const [difficulty, setDifficulty] = useState<InterviewDifficulty>(DEFAULT_DIFFICULTY)
@@ -95,6 +99,13 @@ function InterviewSetupForm({ source, isSubmitting, error, onClose, onSubmit }: 
       })
       .finally(() => {
         if (!cancelled) setIsSkillsLoading(false)
+      })
+    getVoiceInterviewConfig()
+      .then((config) => {
+        if (!cancelled) setIsVoiceEnabled(config.enabled)
+      })
+      .catch(() => {
+        // Without the config the dialog offers text interviews only.
       })
     return () => {
       cancelled = true
@@ -137,6 +148,7 @@ function InterviewSetupForm({ source, isSubmitting, error, onClose, onSubmit }: 
 
   async function handleSubmit() {
     await onSubmit({
+      mode,
       skillId: skillId || null,
       targetRole: targetRole.trim() || DEFAULT_TARGET_ROLE,
       difficulty,
@@ -157,6 +169,26 @@ function InterviewSetupForm({ source, isSubmitting, error, onClose, onSubmit }: 
         <Stack spacing={3} sx={{ pt: 1 }}>
           {error && <Alert severity="error">{error}</Alert>}
           {skillsError && <Alert severity="warning">{skillsError}</Alert>}
+          <Box>
+            <ToggleButtonGroup
+              exclusive
+              fullWidth
+              size="small"
+              color="primary"
+              value={mode}
+              onChange={(_, value: InterviewMode | null) => value && setMode(value)}
+            >
+              <ToggleButton value="text">文字面试</ToggleButton>
+              <ToggleButton value="voice" disabled={!isVoiceEnabled}>语音面试</ToggleButton>
+            </ToggleButtonGroup>
+            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.75 }}>
+              {isVoiceEnabled
+                ? mode === 'voice'
+                  ? '面试官会用语音提问，你直接口头回答。建议佩戴耳机，在安静的环境中进行。'
+                  : '逐题输入文字回答。'
+                : '语音面试需要先在后端配置火山引擎 RTC。'}
+            </Typography>
+          </Box>
           {source && <TextField label={source.label} value={source.name} disabled fullWidth />}
           <FormControl fullWidth disabled={isSkillsLoading}>
             <InputLabel id="interview-skill-label">面试方向</InputLabel>

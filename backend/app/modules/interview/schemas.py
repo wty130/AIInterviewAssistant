@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field, model_validator
 
 InterviewDifficulty = Literal["简单", "中等", "困难"]
 InterviewStatus = Literal["created", "questioning", "answering", "finished", "failed"]
+InterviewMode = Literal["text", "voice"]
 
 
 class InterviewCreate(BaseModel):
@@ -15,6 +16,7 @@ class InterviewCreate(BaseModel):
     """
 
     skill_id: Optional[str] = Field(default=None, max_length=64)
+    mode: InterviewMode = "text"
     resume_id: Optional[str] = None
     knowledge_base_ids: list[str] = Field(default_factory=list, max_length=20)
     target_role: str = Field(default="Python 后端开发", min_length=1, max_length=120)
@@ -58,6 +60,7 @@ class SkillOut(BaseModel):
 class InterviewSessionOut(BaseModel):
     id: str
     skill_id: Optional[str] = None
+    mode: str = "text"
     resume_id: Optional[str] = None
     knowledge_base_ids: list[str] = Field(default_factory=list)
     source_title: Optional[str] = None

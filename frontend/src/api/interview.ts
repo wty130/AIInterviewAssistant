@@ -7,6 +7,7 @@ import type {
   InterviewSession,
   InterviewSkill,
   StagePlanItem,
+  VoiceCall,
 } from '../types/interview'
 import { downloadFile, postJson, requestJson, type ApiErrorMessages, type FileDownload } from './http'
 
@@ -85,6 +86,25 @@ export function finishInterview(sessionId: string): Promise<InterviewSession> {
 /** A new interview with the same settings and sources; its questions avoid the ones already practiced. */
 export function restartInterview(sessionId: string): Promise<InterviewSession> {
   return requestJson<InterviewSession>(`${INTERVIEW_API_URL}/${sessionId}/restart`, { method: 'POST' }, messages)
+}
+
+export function getVoiceInterviewConfig(): Promise<{ enabled: boolean }> {
+  return requestJson<{ enabled: boolean }>('/api/interviews/voice/config', undefined, messages)
+}
+
+/** Start the interviewer agent and get the room to join; a new call replaces any earlier one. */
+export function startVoiceInterview(sessionId: string): Promise<VoiceCall> {
+  return requestJson<VoiceCall>(`${INTERVIEW_API_URL}/${sessionId}/voice/start`, { method: 'POST' }, messages)
+}
+
+/** Stop the interviewer agent; with finish, also end the interview and start the report. */
+export function stopVoiceInterview(sessionId: string, finish: boolean): Promise<void> {
+  return requestJson<void>(
+    `${INTERVIEW_API_URL}/${sessionId}/voice/stop?finish=${finish}`,
+    // keepalive lets the request finish when it is sent while the page is being closed.
+    { method: 'POST', keepalive: true },
+    messages,
+  )
 }
 
 export function regenerateInterviewReport(sessionId: string): Promise<InterviewReport> {
