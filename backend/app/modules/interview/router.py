@@ -28,6 +28,7 @@ from app.modules.interview.service import (
     list_interview_sessions,
     list_interview_skills,
     preview_stage_plan,
+    restart_interview_session,
     submit_interview_answer,
 )
 from app.modules.resume.report import build_content_disposition
@@ -160,6 +161,12 @@ def download_report(session_id: str, db: Session = Depends(get_db)):
         media_type="application/pdf",
         headers={"Content-Disposition": build_content_disposition(filename)},
     )
+
+
+@router.post("/{session_id}/restart")
+def restart_interview(session_id: str, db: Session = Depends(get_db)):
+    session = restart_interview_session(db, session_id)
+    return success(session.model_dump(mode="json"), message="created")
 
 
 @router.post("/{session_id}/finish")

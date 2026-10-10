@@ -82,6 +82,11 @@ export function finishInterview(sessionId: string): Promise<InterviewSession> {
   return requestJson<InterviewSession>(`${INTERVIEW_API_URL}/${sessionId}/finish`, { method: 'POST' }, messages)
 }
 
+/** A new interview with the same settings and sources; its questions avoid the ones already practiced. */
+export function restartInterview(sessionId: string): Promise<InterviewSession> {
+  return requestJson<InterviewSession>(`${INTERVIEW_API_URL}/${sessionId}/restart`, { method: 'POST' }, messages)
+}
+
 export function regenerateInterviewReport(sessionId: string): Promise<InterviewReport> {
   return requestJson<InterviewReport>(`${INTERVIEW_API_URL}/${sessionId}/report/regenerate`, { method: 'POST' }, messages)
 }

@@ -36,7 +36,7 @@ export function getSourceName(session: InterviewSession, resumeNameById: Map<str
 
 export function getQuestionCountLabel(session: InterviewSession) {
   const questions = session.follow_up_count
-    ? `${session.question_count} 题 · 每题追问 ${session.follow_up_count}`
+    ? `${session.question_count} 题 · 最多追问 ${session.follow_up_count}`
     : `${session.question_count} 题`
   return session.duration_minutes ? `${session.duration_minutes} 分钟 · ${questions}` : questions
 }

@@ -19,12 +19,14 @@ import {
 } from '@mui/material'
 import AddRoundedIcon from '@mui/icons-material/AddRounded'
 import AssessmentRoundedIcon from '@mui/icons-material/AssessmentRounded'
+import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
+import ReplayRoundedIcon from '@mui/icons-material/ReplayRounded'
 import CheckCircleRoundedIcon from '@mui/icons-material/CheckCircleRounded'
 import ChevronRightRoundedIcon from '@mui/icons-material/ChevronRightRounded'
 import GroupsRoundedIcon from '@mui/icons-material/GroupsRounded'
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import TrendingUpRoundedIcon from '@mui/icons-material/TrendingUpRounded'
-import { createInterviewSession, listInterviewSessions } from '../../api/interview'
+import { createInterviewSession, listInterviewSessions, restartInterview } from '../../api/interview'
 import { listResumes } from '../../api/resume'
 import type { InterviewSession } from '../../types/interview'
 import type { Resume } from '../../types/resume'
@@ -54,6 +56,7 @@ export function InterviewRecords({
   const [isSetupOpen, setIsSetupOpen] = useState(false)
   const [isCreating, setIsCreating] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
+  const [restartingId, setRestartingId] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -97,6 +100,19 @@ export function InterviewRecords({
       setCreateError(err instanceof Error ? err.message : '创建面试失败')
     } finally {
       setIsCreating(false)
+    }
+  }
+
+  async function handleRestart(sessionId: string) {
+    setRestartingId(sessionId)
+    setRecordsError(null)
+    try {
+      const session = await restartInterview(sessionId)
+      onSessionSelected(session.id)
+    } catch (err) {
+      setRecordsError(err instanceof Error ? err.message : '重新面试失败')
+    } finally {
+      setRestartingId(null)
     }
   }
 
@@ -212,15 +228,36 @@ export function InterviewRecords({
                 <TableCell>{formatDate(item.created_at)}</TableCell>
                 <TableCell align="right">
                   <Box className="interview-record-actions">
-                    <Button
-                      size="small"
-                      variant="outlined"
-                      disabled={item.status !== 'finished'}
-                      startIcon={<AssessmentRoundedIcon />}
-                      onClick={() => onOpenReport(item.id)}
-                    >
-                      查看复盘
-                    </Button>
+                    {item.status === 'finished' ? (
+                      <>
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          startIcon={<AssessmentRoundedIcon />}
+                          onClick={() => onOpenReport(item.id)}
+                        >
+                          查看复盘
+                        </Button>
+                        <Button
+                          size="small"
+                          variant="text"
+                          disabled={restartingId !== null}
+                          startIcon={restartingId === item.id ? <CircularProgress color="inherit" size={14} /> : <ReplayRoundedIcon />}
+                          onClick={() => void handleRestart(item.id)}
+                        >
+                          重新面试
+                        </Button>
+                      </>
+                    ) : (
+                      <Button
+                        size="small"
+                        variant="contained"
+                        startIcon={<PlayArrowRoundedIcon />}
+                        onClick={() => onSessionSelected(item.id)}
+                      >
+                        继续面试
+                      </Button>
+                    )}
                     <IconButton aria-label="打开面试" onClick={() => onSessionSelected(item.id)}>
                       <ChevronRightRoundedIcon />
                     </IconButton>

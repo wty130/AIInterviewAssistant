@@ -162,8 +162,9 @@ class SkillInterviewTest(unittest.TestCase):
         stages = [question.stage for question in detail.questions]
         self.assertEqual(stages[0], "intro")
         self.assertEqual(stages[-1], "reverse")
-        self.assertEqual(stages.count("technical"), technical_count * 2)
-        self.assertTrue(detail.questions[2].is_follow_up)
+        # Follow-ups are no longer pre-generated; they are decided while answering.
+        self.assertEqual(stages.count("technical"), technical_count)
+        self.assertFalse(any(question.is_follow_up for question in detail.questions))
         self.assertEqual([question.sort_order for question in detail.questions], list(range(len(detail.questions))))
 
     def test_questions_practiced_before_are_dropped_and_topped_up(self):

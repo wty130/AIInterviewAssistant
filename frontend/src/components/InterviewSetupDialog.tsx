@@ -201,15 +201,15 @@ function InterviewSetupForm({ source, isSubmitting, error, onClose, onSubmit }: 
               </Select>
             </FormControl>
             <FormControl fullWidth>
-              <InputLabel id="interview-follow-up-count-label">每题追问</InputLabel>
+              <InputLabel id="interview-follow-up-count-label">最多追问</InputLabel>
               <Select
                 labelId="interview-follow-up-count-label"
-                label="每题追问"
+                label="最多追问"
                 value={followUpCount}
                 onChange={(event) => setFollowUpCount(Number(event.target.value))}
               >
                 {FOLLOW_UP_COUNT_OPTIONS.map((count) => (
-                  <MenuItem key={count} value={count}>{count === 0 ? '不追问' : `${count} 个`}</MenuItem>
+                  <MenuItem key={count} value={count}>{count === 0 ? '不追问' : `每题最多 ${count} 次`}</MenuItem>
                 ))}
               </Select>
             </FormControl>
@@ -231,7 +231,7 @@ function InterviewSetupForm({ source, isSubmitting, error, onClose, onSubmit }: 
           {totalMainQuestions > 0 && (
             <Typography variant="body2" color="text.secondary">
               共 {totalMainQuestions} 道主问题
-              {followUpCount > 0 && `，每题后接 ${followUpCount} 个层层深入的追问`}。出题时会自动避开你最近练过的题目。
+              {followUpCount > 0 && `，面试官会根据你的回答决定是否追问，每题最多 ${followUpCount} 次`}。出题时会自动避开你最近练过的题目。
             </Typography>
           )}
         </Stack>

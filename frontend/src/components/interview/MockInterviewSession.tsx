@@ -226,7 +226,10 @@ export function MockInterviewSession({
 
                 {activeAnswer && activeAnswer.score === null && (
                   <Alert severity="info">
-                    {activeAnswer.feedback ?? '上一题已提交。所有回答会在面试结束后统一评分，并生成复盘报告。'}
+                    {activeAnswer.feedback ??
+                      (activeAnswer.follow_up_question
+                        ? '面试官根据你刚才的回答追问了一个问题。'
+                        : '上一题已提交。所有回答会在面试结束后统一评分，并生成复盘报告。')}
                   </Alert>
                 )}
                 {activeAnswer && activeAnswer.score !== null && (
@@ -300,7 +303,7 @@ export function MockInterviewSession({
                 disabled={isSubmitting || !answerText.trim() || !currentQuestion}
                 startIcon={isSubmitting ? <CircularProgress color="inherit" size={16} /> : <SendRoundedIcon />}
               >
-                {isSubmitting ? '评分中' : '提交'}
+                {isSubmitting ? '面试官思考中' : '提交'}
               </Button>
               <Button
                 variant="outlined"

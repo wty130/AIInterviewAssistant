@@ -195,22 +195,33 @@ class InterviewReportJobTest(unittest.TestCase):
     def tearDown(self):
         self.db.close()
 
-    def _create_answered_session(self, answer_all=True):
+    def _create_answered_session(self, answer_count=None):
+        """A 15 minute skill interview answered in order; the interviewer follows up once on each main question."""
         session = create_interview_session(self.db, InterviewCreate(skill_id="java-backend", duration_minutes=15, follow_up_count=1))
         reply = {
             "questions": [
-                {"stage": "technical", "question": f"技术问题{i}", "category": "JVM", "followUps": [f"追问{i}"]}
-                for i in range(session.question_count)
+                {"stage": "technical", "question": f"技术问题{i}", "category": "JVM"} for i in range(session.question_count)
             ]
         }
         generate_interview_questions(self.db, session.id, ai_chat=lambda *_: reply)
-        questions = get_interview_session(self.db, session.id).questions
-        to_answer = questions if answer_all else questions[:3]
+
+        def follow_up_once(*_):
+            return {"needFollowUp": True, "question": "能再深入讲讲原理吗？"}
+
         queued = False
-        for question in to_answer:
-            submit_interview_answer(self.db, session.id, InterviewAnswerCreate(question_id=question.id, answer_text="我的回答"))
+        answered = 0
+        while answer_count is None or answered < answer_count:
+            detail = get_interview_session(self.db, session.id)
+            answered_ids = {answer.question_id for answer in detail.answers}
+            pending = [question for question in detail.questions if question.id not in answered_ids]
+            if not pending:
+                break
+            submit_interview_answer(
+                self.db, session.id, InterviewAnswerCreate(question_id=pending[0].id, answer_text="我的回答"), ai_chat=follow_up_once
+            )
+            answered += 1
             queued = queue_report_if_finished(self.db, session.id)
-        return session, questions, queued
+        return session, get_interview_session(self.db, session.id).questions, queued
 
     def test_last_answer_queues_the_report_and_the_job_scores_every_scored_question(self):
         session, questions, queued = self._create_answered_session()
@@ -242,7 +253,7 @@ class InterviewReportJobTest(unittest.TestCase):
         self.assertIn("目标岗位", model.batch_prompts[0])
 
     def test_finishing_early_reports_only_the_answered_questions(self):
-        session, questions, queued = self._create_answered_session(answer_all=False)
+        session, questions, queued = self._create_answered_session(answer_count=3)
         self.assertFalse(queued)
 
         finish_interview_session(self.db, session.id)

@@ -1,7 +1,7 @@
 import logging
 import random
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from difflib import SequenceMatcher
 from uuid import uuid4
 
@@ -14,6 +14,7 @@ from app.modules.ai.client import chat_json
 from app.modules.ai.interview_prompts import (
     INTERVIEW_SYSTEM_PROMPT,
     build_answer_evaluation_prompt,
+    build_follow_up_prompt,
     build_interview_questions_prompt,
     build_knowledge_interview_questions_prompt,
     build_skill_interview_questions_prompt,
@@ -199,6 +200,24 @@ def _build_source_title(skill: Skill | None, knowledge_bases: list[KnowledgeBase
     return " · ".join(parts)[:255] or None
 
 
+def restart_interview_session(db: Session, session_id: str) -> InterviewSessionOut:
+    """A new interview with the same settings and sources; its questions avoid the ones already practiced."""
+    session = _get_session_or_404(db, session_id)
+    return create_interview_session(
+        db,
+        InterviewCreate(
+            skill_id=session.skill_id,
+            resume_id=session.resume_id,
+            knowledge_base_ids=session.knowledge_base_ids or [],
+            target_role=session.target_role,
+            difficulty=session.difficulty,
+            duration_minutes=session.duration_minutes,
+            question_count=session.question_count,
+            follow_up_count=session.follow_up_count or 0,
+        ),
+    )
+
+
 def list_interview_sessions(db: Session) -> list[InterviewSessionOut]:
     sessions = db.query(InterviewSession).order_by(InterviewSession.created_at.desc()).all()
     _sync_sessions_progress(db, sessions)
@@ -263,15 +282,6 @@ class KnowledgeExcerpt:
 
 
 @dataclass
-class _QuestionGroup:
-    """A main question with its pre-generated follow-ups; kept or dropped as a whole."""
-
-    stage: str
-    main: InterviewQuestionCreate
-    follow_ups: list[InterviewQuestionCreate] = field(default_factory=list)
-
-
-@dataclass
 class _QuestionSource:
     skill: Skill | None
     resume: Resume | None
@@ -328,8 +338,8 @@ def generate_interview_questions(db: Session, session_id: str, ai_chat=chat_json
         [question.question for question in session.questions],
         _recent_practiced_questions(db, session),
     )
-    groups = _collect_question_groups(session, source, needs, history, ai_chat)
-    return add_interview_questions(db, session.id, _arrange_questions(session, groups))
+    questions = _collect_questions(session, source, needs, history, ai_chat)
+    return add_interview_questions(db, session.id, _arrange_questions(session, questions))
 
 
 def _question_stage_counts(session: InterviewSession) -> dict[str, int]:
@@ -394,15 +404,15 @@ def _recent_practiced_questions(db: Session, session: InterviewSession) -> list[
     return list(dict.fromkeys(row.question for row in rows))
 
 
-def _collect_question_groups(
+def _collect_questions(
     session: InterviewSession,
     source: _QuestionSource,
     needs: dict[str, int],
     history: _QuestionHistory,
     ai_chat,
-) -> list[_QuestionGroup]:
-    """Ask for questions, drop repeats of earlier ones, and ask again for the shortfall a limited number of times."""
-    accepted: dict[str, list[_QuestionGroup]] = {stage: [] for stage in needs}
+) -> list[InterviewQuestionCreate]:
+    """Ask for main questions, drop repeats of earlier ones, and ask again for the shortfall a limited number of times."""
+    accepted: dict[str, list[InterviewQuestionCreate]] = {stage: [] for stage in needs}
     for round_index in range(QUESTION_GENERATION_ROUNDS):
         missing = {stage: count - len(accepted[stage]) for stage, count in needs.items() if count > len(accepted[stage])}
         if not missing:
@@ -412,7 +422,7 @@ def _collect_question_groups(
         is_local_fallback = False
         try:
             result = ai_chat(INTERVIEW_SYSTEM_PROMPT, prompt)
-            groups = _parse_question_groups(result, session, missing, default_category)
+            questions = _parse_questions(result, session, missing, default_category)
         except Exception as exc:
             if round_index > 0:
                 # Keep the questions already accepted rather than failing the whole generation.
@@ -425,19 +435,19 @@ def _collect_question_groups(
                     status_code=status.HTTP_502_BAD_GATEWAY,
                     detail=f"AI question generation failed: {exc}",
                 ) from exc
-            groups = _build_local_question_groups(session, source, missing, history.prompt_questions())
+            questions = _build_local_questions(session, source, missing, history.prompt_questions())
             is_local_fallback = True
 
-        for group in groups:
-            stage_groups = accepted.get(group.stage)
-            if stage_groups is None or len(stage_groups) >= needs[group.stage]:
+        for question in questions:
+            stage_questions = accepted.get(question.stage)
+            if stage_questions is None or len(stage_questions) >= needs[question.stage]:
                 continue
             # Local templates differ only in their topic, so they would read as repeats of each other.
-            if not is_local_fallback and history.is_repeat(group.main.question):
-                logger.info("Dropped a repeated interview question for session %s: %s", session.id, group.main.question)
+            if not is_local_fallback and history.is_repeat(question.question):
+                logger.info("Dropped a repeated interview question for session %s: %s", session.id, question.question)
                 continue
-            history.add(group.main.question)
-            stage_groups.append(group)
+            history.add(question.question)
+            stage_questions.append(question)
         if is_local_fallback:
             break
 
@@ -446,7 +456,7 @@ def _collect_question_groups(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="AI question generation returned no new questions",
         )
-    return [group for stage in QUESTION_STAGES for group in accepted.get(stage, [])]
+    return [question for stage in QUESTION_STAGES for question in accepted.get(stage, [])]
 
 
 def _build_question_prompt(
@@ -456,7 +466,8 @@ def _build_question_prompt(
     avoided_questions: list[str],
 ) -> tuple[str, str]:
     """The prompt for the missing questions and the category to use when the model leaves it out."""
-    follow_up_count = session.follow_up_count or 0
+    # Follow-ups are decided while answering, based on the candidate's answer (see submit_interview_answer).
+    follow_up_count = 0
     technical_count = missing.get("technical", 0)
     project_count = missing.get("project", 0)
     resume_context = (
@@ -504,12 +515,12 @@ def _build_question_prompt(
     return prompt, "项目深挖"
 
 
-def _parse_question_groups(
+def _parse_questions(
     result,
     session: InterviewSession,
     missing: dict[str, int],
     default_category: str,
-) -> list[_QuestionGroup]:
+) -> list[InterviewQuestionCreate]:
     raw_questions = result.get("questions") if isinstance(result, dict) else None
     if not isinstance(raw_questions, list) or not raw_questions:
         raise HTTPException(
@@ -517,9 +528,8 @@ def _parse_question_groups(
             detail="AI question generation returned no questions",
         )
 
-    follow_up_count = session.follow_up_count or 0
     remaining = dict(missing)
-    groups: list[_QuestionGroup] = []
+    questions: list[InterviewQuestionCreate] = []
     for item in raw_questions:
         if not isinstance(item, dict) or not str(item.get("question", "")).strip():
             continue
@@ -530,32 +540,22 @@ def _parse_question_groups(
 
         category = str(item.get("category", default_category)).strip() or default_category
         difficulty = str(item.get("difficulty", session.difficulty)).strip() or session.difficulty
-        main = InterviewQuestionCreate(
-            question=str(item.get("question", "")).strip(),
-            category=category,
-            stage=stage,
-            difficulty=difficulty,
-            reference_points_json=item.get("referencePoints") or item.get("reference_points") or [],
-        )
-        follow_ups = [
+        questions.append(
             InterviewQuestionCreate(
-                question=follow_up_text,
-                is_follow_up=True,
-                category=f"{category} · 追问",
+                question=str(item.get("question", "")).strip(),
+                category=category,
                 stage=stage,
                 difficulty=difficulty,
-                reference_points_json=reference_points,
+                reference_points_json=item.get("referencePoints") or item.get("reference_points") or [],
             )
-            for follow_up_text, reference_points in _parse_follow_ups(item)[:follow_up_count]
-        ]
-        groups.append(_QuestionGroup(stage=stage, main=main, follow_ups=follow_ups))
+        )
 
-    if not groups:
+    if not questions:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="AI question generation returned invalid questions",
         )
-    return groups
+    return questions
 
 
 def _pick_stage(raw_stage, remaining: dict[str, int]) -> str | None:
@@ -566,27 +566,12 @@ def _pick_stage(raw_stage, remaining: dict[str, int]) -> str | None:
     return next((candidate for candidate in QUESTION_STAGES if remaining.get(candidate, 0) > 0), None)
 
 
-def _parse_follow_ups(item: dict) -> list[tuple[str, list]]:
-    """Accept follow-ups as plain strings or as {question, referencePoints} objects."""
-    raw_follow_ups = item.get("followUps") or item.get("follow_ups") or []
-    if not isinstance(raw_follow_ups, list):
-        return []
-    follow_ups: list[tuple[str, list]] = []
-    for raw in raw_follow_ups:
-        if isinstance(raw, str) and raw.strip():
-            follow_ups.append((raw.strip(), []))
-        elif isinstance(raw, dict) and str(raw.get("question", "")).strip():
-            reference_points = raw.get("referencePoints") or raw.get("reference_points") or []
-            follow_ups.append((str(raw["question"]).strip(), reference_points if isinstance(reference_points, list) else []))
-    return follow_ups
-
-
-def _build_local_question_groups(
+def _build_local_questions(
     session: InterviewSession,
     source: _QuestionSource,
     missing: dict[str, int],
     existing_questions: list[str],
-) -> list[_QuestionGroup]:
+) -> list[InterviewQuestionCreate]:
     """Template questions for local development when the model is unavailable."""
     main_questions: list[InterviewQuestionCreate] = []
     technical_count = missing.get("technical", 0)
@@ -603,25 +588,7 @@ def _build_local_question_groups(
             session, source.resume, source.analysis, existing_questions, project_count
         )
 
-    follow_up_count = session.follow_up_count or 0
-    return [
-        _QuestionGroup(
-            stage=main.stage,
-            main=main,
-            follow_ups=[
-                InterviewQuestionCreate(
-                    question=template,
-                    is_follow_up=True,
-                    category=f"{main.category} · 追问",
-                    stage=main.stage,
-                    difficulty=main.difficulty,
-                    reference_points_json=main.reference_points_json,
-                )
-                for template in LOCAL_FOLLOW_UP_TEMPLATES[:follow_up_count]
-            ],
-        )
-        for main in main_questions
-    ]
+    return main_questions
 
 
 def _build_local_skill_questions(session: InterviewSession, skill: Skill, count: int) -> list[InterviewQuestionCreate]:
@@ -641,15 +608,13 @@ def _build_local_skill_questions(session: InterviewSession, skill: Skill, count:
     ]
 
 
-def _arrange_questions(session: InterviewSession, groups: list[_QuestionGroup]) -> list[InterviewQuestionCreate]:
+def _arrange_questions(session: InterviewSession, questions: list[InterviewQuestionCreate]) -> list[InterviewQuestionCreate]:
     """Fixed intro and reverse questions around the generated ones, numbered after existing questions."""
     planned_stages = {item.get("stage") for item in session.stage_plan_json or []}
     ordered: list[InterviewQuestionCreate] = []
     if "intro" in planned_stages:
         ordered.append(_fixed_stage_question(session, "intro"))
-    for group in groups:
-        ordered.append(group.main)
-        ordered.extend(group.follow_ups)
+    ordered.extend(questions)
     if "reverse" in planned_stages:
         ordered.append(_fixed_stage_question(session, "reverse"))
 
@@ -672,10 +637,24 @@ def submit_interview_answer(
     db: Session,
     session_id: str,
     payload: InterviewAnswerCreate,
+    ai_chat=None,
 ) -> InterviewAnswerOut:
-    """Record an answer without scoring it; answers are evaluated together once the interview is finished."""
+    """Record an answer without scoring it, and decide whether the interviewer follows up on it.
+
+    Answers are evaluated together once the interview is finished. A follow-up is inserted right after the
+    answered question, so it is asked next.
+    """
+    ai_chat = ai_chat or chat_json
     session = _get_session_or_404(db, session_id)
+    if session.status == "finished":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="面试已结束，不能继续作答")
     question = _get_question_or_404(db, session.id, payload.question_id)
+    if any(answer.question_id == question.id for answer in session.answers):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="这道题已经回答过了")
+
+    follow_up = _decide_follow_up(session, question, payload.answer_text, ai_chat)
+    if follow_up:
+        _insert_follow_up(session, question, follow_up)
     return _store_answer(
         db,
         session,
@@ -684,8 +663,70 @@ def submit_interview_answer(
             question_id=question.id,
             answer_text=payload.answer_text,
             feedback=UNSCORED_STAGE_FEEDBACK.get(question.stage or ""),
+            follow_up_question=follow_up.question if follow_up else None,
         ),
     )
+
+
+def _decide_follow_up(
+    session: InterviewSession,
+    question: InterviewQuestion,
+    answer_text: str,
+    ai_chat,
+) -> InterviewQuestion | None:
+    """A follow-up on the answer if the interviewer wants one and the main question has rounds left."""
+    max_rounds = session.follow_up_count or 0
+    if max_rounds <= 0 or question.stage in UNSCORED_STAGES:
+        return None
+    questions_by_id = {item.id: item for item in session.questions}
+    main = questions_by_id.get(question.parent_question_id) if question.parent_question_id else question
+    if main is None:
+        return None
+    chain = [main] + [item for item in session.questions if item.parent_question_id == main.id]
+    if chain[-1].id != question.id or len(chain) - 1 >= max_rounds:
+        # Only the latest question of a chain is followed up, and only while rounds are left.
+        return None
+
+    answers = {answer.question_id: answer.answer_text for answer in session.answers}
+    exchanges = [(item.question, answer_text if item.id == question.id else answers.get(item.id, "")) for item in chain]
+    prompt = build_follow_up_prompt(
+        target_role=session.target_role,
+        main_question=main.question,
+        reference_points=[str(point) for point in (main.reference_points_json or [])],
+        exchanges=exchanges,
+        remaining_rounds=max_rounds - (len(chain) - 1),
+    )
+    try:
+        result = ai_chat(INTERVIEW_SYSTEM_PROMPT, prompt)
+    except Exception as exc:
+        # The answer is saved either way; without the model the interview just moves on.
+        logger.warning("Follow-up decision failed for session %s: %s", session.id, exc)
+        if not settings.local_ai_fallback_active:
+            return None
+        result = {"needFollowUp": True, "question": LOCAL_FOLLOW_UP_TEMPLATES[(len(chain) - 1) % len(LOCAL_FOLLOW_UP_TEMPLATES)]}
+
+    text = str(result.get("question") or "").strip() if isinstance(result, dict) else ""
+    if not (isinstance(result, dict) and result.get("needFollowUp") is True and text):
+        return None
+    reference_points = result.get("referencePoints")
+    return InterviewQuestion(
+        id=str(uuid4()),
+        parent_question_id=main.id,
+        question=text,
+        category=f"{main.category} · 追问",
+        stage=main.stage,
+        difficulty=main.difficulty,
+        reference_points_json=reference_points if isinstance(reference_points, list) else [],
+    )
+
+
+def _insert_follow_up(session: InterviewSession, after: InterviewQuestion, follow_up: InterviewQuestion) -> None:
+    """Place the follow-up right after the answered question, moving the later questions down."""
+    for item in session.questions:
+        if item.sort_order > after.sort_order:
+            item.sort_order += 1
+    follow_up.sort_order = after.sort_order + 1
+    session.questions.append(follow_up)
 
 
 def evaluate_interview_answer(
@@ -755,7 +796,8 @@ def evaluate_interview_answer(
 
 
 def _store_answer(db: Session, session: InterviewSession, answer: InterviewAnswer) -> InterviewAnswerOut:
-    db.add(answer)
+    # Added through the relationship so the progress check sees it even if session.answers was already loaded.
+    session.answers.append(answer)
     db.flush()
     _sync_session_progress(session)
     db.commit()
