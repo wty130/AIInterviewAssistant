@@ -17,18 +17,21 @@ import {
   TextField,
   Typography,
 } from '@mui/material'
+import AddRoundedIcon from '@mui/icons-material/AddRounded'
 import AssessmentRoundedIcon from '@mui/icons-material/AssessmentRounded'
 import CheckCircleRoundedIcon from '@mui/icons-material/CheckCircleRounded'
 import ChevronRightRoundedIcon from '@mui/icons-material/ChevronRightRounded'
 import GroupsRoundedIcon from '@mui/icons-material/GroupsRounded'
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import TrendingUpRoundedIcon from '@mui/icons-material/TrendingUpRounded'
-import { listInterviewSessions } from '../../api/interview'
+import { createInterviewSession, listInterviewSessions } from '../../api/interview'
 import { listResumes } from '../../api/resume'
 import type { InterviewSession } from '../../types/interview'
 import type { Resume } from '../../types/resume'
 import { formatDate } from '../../utils/format'
-import { getSourceName, isKnowledgeSession, statusLabels } from './interviewDisplay'
+import { InterviewSetupDialog } from '../InterviewSetupDialog'
+import { toCreatePayload, type InterviewSetupValues } from '../../utils/interviewSetup'
+import { getQuestionCountLabel, getSessionKindLabel, getSourceName, statusLabels } from './interviewDisplay'
 
 interface InterviewRecordsProps {
   onSessionSelected: (sessionId: string) => void
@@ -48,6 +51,9 @@ export function InterviewRecords({
   const [recordQuery, setRecordQuery] = useState('')
   const [isRecordsLoading, setIsRecordsLoading] = useState(true)
   const [recordsError, setRecordsError] = useState<string | null>(null)
+  const [isSetupOpen, setIsSetupOpen] = useState(false)
+  const [isCreating, setIsCreating] = useState(false)
+  const [createError, setCreateError] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -80,6 +86,20 @@ export function InterviewRecords({
     })
   }, [recordQuery, resumeNameById, sessions])
 
+  async function handleCreateSkillInterview(values: InterviewSetupValues) {
+    setIsCreating(true)
+    setCreateError(null)
+    try {
+      const session = await createInterviewSession(toCreatePayload(values))
+      setIsSetupOpen(false)
+      onSessionSelected(session.id)
+    } catch (err) {
+      setCreateError(err instanceof Error ? err.message : '创建面试失败')
+    } finally {
+      setIsCreating(false)
+    }
+  }
+
   const completedCount = sessions.filter((item) => item.status === 'finished').length
   const scoredSessions = sessions.filter((item) => typeof item.overall_score === 'number')
   const averageScore = scoredSessions.length
@@ -98,22 +118,27 @@ export function InterviewRecords({
             <Typography color="text.secondary">查看和管理所有模拟面试记录</Typography>
           </Box>
         </Box>
-        <TextField
-          className="interview-records-search"
-          placeholder="搜索简历名称..."
-          value={recordQuery}
-          onChange={(event) => setRecordQuery(event.target.value)}
-          size="small"
-          slotProps={{
-            input: {
-              startAdornment: (
-                <InputAdornment position="start">
-                  <SearchRoundedIcon fontSize="small" />
-                </InputAdornment>
-              ),
-            },
-          }}
-        />
+        <Box className="interview-records-header__actions">
+          <Button variant="contained" startIcon={<AddRoundedIcon />} onClick={() => setIsSetupOpen(true)}>
+            开始模拟面试
+          </Button>
+          <TextField
+            className="interview-records-search"
+            placeholder="搜索面试来源..."
+            value={recordQuery}
+            onChange={(event) => setRecordQuery(event.target.value)}
+            size="small"
+            slotProps={{
+              input: {
+                startAdornment: (
+                  <InputAdornment position="start">
+                    <SearchRoundedIcon fontSize="small" />
+                  </InputAdornment>
+                ),
+              },
+            }}
+          />
+        </Box>
       </Box>
 
       <Box className="interview-record-stats">
@@ -160,15 +185,12 @@ export function InterviewRecords({
                   <Box className="interview-record-name">
                     <Typography component="strong">{getSourceName(item, resumeNameById)}</Typography>
                     <Typography component="span">
-                      {isKnowledgeSession(item) ? '知识库面试' : '简历面试'} · {item.target_role}
+                      {getSessionKindLabel(item)} · {item.target_role}
                     </Typography>
                   </Box>
                 </TableCell>
                 <TableCell>
-                  <Chip
-                    size="small"
-                    label={item.follow_up_count ? `${item.question_count} 题 · 每题追问 ${item.follow_up_count}` : `${item.question_count} 题`}
-                  />
+                  <Chip size="small" label={getQuestionCountLabel(item)} />
                 </TableCell>
                 <TableCell>
                   <Chip
@@ -220,12 +242,26 @@ export function InterviewRecords({
           <Box className="interview-record-state">
             <Typography color="text.secondary">暂无面试记录</Typography>
             <Box className="interview-record-state__actions">
+              <Button variant="contained" onClick={() => setIsSetupOpen(true)}>开始专项面试</Button>
               <Button variant="outlined" onClick={onBackToLibrary}>去简历库开始面试</Button>
               <Button variant="outlined" onClick={onBackToKnowledge}>去知识库开始面试</Button>
             </Box>
           </Box>
         )}
       </Paper>
+
+      <InterviewSetupDialog
+        source={null}
+        open={isSetupOpen}
+        isSubmitting={isCreating}
+        error={createError}
+        onClose={() => {
+          if (isCreating) return
+          setIsSetupOpen(false)
+          setCreateError(null)
+        }}
+        onSubmit={handleCreateSkillInterview}
+      />
     </Box>
   )
 }

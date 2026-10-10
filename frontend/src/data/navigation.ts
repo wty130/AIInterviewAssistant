@@ -20,7 +20,7 @@ export const menuGroups: MenuGroup[] = [
     items: [
       { key: 'upload', label: '上传简历', desc: 'AI 分析简历', icon: 'upload' },
       { key: 'library', label: '简历库', desc: '管理所有简历', icon: 'files' },
-      { key: 'interviews', label: '面试记录', desc: '查看面试历史', icon: 'users' },
+      { key: 'interviews', label: '模拟面试', desc: '专项面试与记录', icon: 'users' },
     ],
   },
   {

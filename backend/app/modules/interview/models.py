@@ -16,11 +16,16 @@ class InterviewSession(Base):
     knowledge_base_ids = Column(JSON, nullable=True)
     # Snapshot of the source names at creation, so records stay readable after a knowledge base is deleted.
     source_title = Column(String(255), nullable=True)
+    # Interview direction defined by app/skills/<skill_id>/SKILL.md; combinable with a resume or knowledge bases.
+    skill_id = Column(String(64), nullable=True, index=True)
     target_role = Column(String(120), nullable=False)
     difficulty = Column(String(50), nullable=False)
     # Number of main questions; each is followed by follow_up_count follow-up questions.
     question_count = Column(Integer, nullable=False, default=3)
     follow_up_count = Column(Integer, nullable=False, default=0)
+    # Set when the interview is planned by duration: [{stage, label, minutes, question_count}].
+    duration_minutes = Column(Integer, nullable=True)
+    stage_plan_json = Column(JSON, nullable=True)
     status = Column(String(50), nullable=False, default="created")
     current_question_index = Column(Integer, nullable=False, default=0)
     overall_score = Column(Integer, nullable=True)
@@ -57,6 +62,8 @@ class InterviewQuestion(Base):
     parent_question_id = Column(String(36), ForeignKey("interview_questions.id", ondelete="CASCADE"), nullable=True)
     question = Column(Text, nullable=False)
     category = Column(String(80), nullable=False, default="resume")
+    # intro / technical / project / reverse, see stages.py; empty on questions created before stages existed.
+    stage = Column(String(20), nullable=True)
     difficulty = Column(String(50), nullable=False)
     reference_points_json = Column(JSON, nullable=True)
     sort_order = Column(Integer, nullable=False, default=0)

@@ -15,6 +15,10 @@ def _follow_up_requirement(follow_up_count: int) -> str:
     )
 
 
+def _format_question_list(questions: list[str]) -> str:
+    return "\n".join(f"- {question}" for question in questions) if questions else "无"
+
+
 def _questions_json_shape(category_hint: str, difficulty: str) -> str:
     return f"""{{
   "questions": [
@@ -48,13 +52,13 @@ def build_interview_questions_prompt(
 - 难度：{difficulty}
 - 问题必须紧扣候选人的真实经历，不要生成泛泛的八股题。
 - 问题要覆盖项目经历、技术能力、工程判断、表达深度。
-- 不要重复已问过的问题。
+- 不要出与“已问过的问题”相同或考察点高度相似的题。
 - 每道题必须给出考察点 referencePoints。
 {_follow_up_requirement(follow_up_count)}
 - questions 数组必须恰好包含 {question_count} 个主问题，追问只放在 followUps 里，不要单独列为主问题。
 
-已问过的问题：
-{existing_questions}
+已问过的问题（含候选人近期练过的题）：
+{_format_question_list(existing_questions)}
 
 简历分析报告：
 {analysis_json}
@@ -84,21 +88,97 @@ def build_knowledge_interview_questions_prompt(
 - 每道题都必须能在资料中找到答案依据，考察对知识点的理解、原理和实际应用，不要考资料里没有的内容。
 - 尽量覆盖不同的片段和知识点，不要多道题考同一个点。
 - 可以把知识点放进真实工作场景里提问（例如“线上遇到某问题你会怎么排查”），不要只是照抄资料里的原题。
-- 不要重复已问过的问题。
+- 不要出与“已问过的问题”相同或考察点高度相似的题。
 - referencePoints 写出合格回答应包含的 2 到 4 个要点，要点必须来自资料。
 - category 写这道题所属的知识主题，例如“Redis 持久化”“缓存一致性”。
 {_follow_up_requirement(follow_up_count)}
 - 追问同样必须能在资料中找到依据。
 - questions 数组必须恰好包含 {question_count} 个主问题，追问只放在 followUps 里，不要单独列为主问题。
 
-已问过的问题：
-{existing_questions}
+已问过的问题（含候选人近期练过的题）：
+{_format_question_list(existing_questions)}
 
 资料片段：
 {knowledge_context}
 
 请严格输出如下 JSON 结构：
 {_questions_json_shape("知识主题", difficulty)}
+"""
+
+
+def build_skill_interview_questions_prompt(
+    skill_name: str,
+    skill_guide: str,
+    target_role: str,
+    technical_count: int,
+    category_quota: list[tuple[str, int]],
+    difficulty_quota: list[tuple[str, int]],
+    project_count: int = 0,
+    resume_context: str = "",
+    knowledge_context: str = "",
+    avoided_questions: list[str] | None = None,
+    follow_up_count: int = 0,
+) -> str:
+    """Technical questions follow the skill's scope and quotas; project questions dig into the resume."""
+    sections = []
+    if technical_count > 0:
+        categories = "、".join(f"{label} {count} 题" for label, count in category_quota)
+        difficulties = "、".join(f"{difficulty} {count} 题" for difficulty, count in difficulty_quota)
+        sections.append(
+            f"""## 技术考察（stage 为 technical，共 {technical_count} 题）
+- 按类别分配：{categories}。category 写所属类别名称。
+- 按难度分配：{difficulties}。difficulty 写该题难度。
+- 题目必须落在上面“面试方向说明”的考察范围内。"""
+        )
+    if project_count > 0:
+        sections.append(
+            f"""## 项目深挖（stage 为 project，共 {project_count} 题）
+- 紧扣候选人简历中的真实项目，考察个人职责、技术选型与取舍、难点和量化结果。
+- category 写“项目深挖”。"""
+        )
+
+    quota_text = "\n".join(sections)
+    material = ""
+    if resume_context:
+        material += f"\n\n## 候选人简历摘要\n{resume_context}"
+    if knowledge_context:
+        material += (
+            "\n\n## 补充资料片段（技术题可以结合这些资料出题，答案要能在资料或通用知识中找到依据）\n"
+            f"{knowledge_context}"
+        )
+
+    return f"""请作为「{skill_name}」方向的面试官，为目标岗位「{target_role}」生成模拟面试主问题。
+
+# 面试方向说明
+{skill_guide}
+
+# 出题配额
+{quota_text}
+
+# 通用要求
+- 每道题必须给出考察点 referencePoints（2 到 4 个合格回答应包含的要点）。
+- 题目之间不要考同一个知识点；不要出与“已问过的问题”相同或考察点高度相似的题。
+{_follow_up_requirement(follow_up_count)}
+- questions 数组只放主问题，总数必须恰好为 {technical_count + project_count}，每题写明 stage。
+
+已问过的问题（含候选人近期练过的题）：
+{_format_question_list(avoided_questions or [])}{material}
+
+请严格输出如下 JSON 结构：
+{{
+  "questions": [
+    {{
+      "stage": "technical",
+      "question": "主问题文本",
+      "category": "类别名称",
+      "difficulty": "中等",
+      "referencePoints": ["考察点1", "考察点2"],
+      "followUps": [
+        {{"question": "追问文本", "referencePoints": ["考察点1", "考察点2"]}}
+      ]
+    }}
+  ]
+}}
 """
 
 

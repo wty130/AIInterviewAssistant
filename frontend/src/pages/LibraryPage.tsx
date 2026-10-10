@@ -4,6 +4,7 @@ import { createInterviewSession } from '../api/interview'
 import { deleteResume, listResumes, queueResumeAnalysis } from '../api/resume'
 import { DeleteResumeDialog } from '../components/DeleteResumeDialog'
 import { InterviewSetupDialog } from '../components/InterviewSetupDialog'
+import { toCreatePayload, type InterviewSetupValues } from '../utils/interviewSetup'
 import { ResumeTable } from '../components/ResumeTable'
 import { ResumeAnalysisDrawer } from '../components/ResumeAnalysisDrawer'
 import { PageHeader } from '../components/PageHeader'
@@ -128,25 +129,14 @@ export function LibraryPage({ onInterviewCreated }: LibraryPageProps) {
     }
   }
 
-  async function handleCreateInterview(values: {
-    targetRole: string
-    difficulty: '简单' | '中等' | '困难'
-    questionCount: number
-    followUpCount: number
-  }) {
+  async function handleCreateInterview(values: InterviewSetupValues) {
     if (!interviewResume) return
 
     setIsCreatingInterview(true)
     setResumeError(null)
 
     try {
-      const session = await createInterviewSession({
-        resume_id: interviewResume.id,
-        target_role: values.targetRole,
-        difficulty: values.difficulty,
-        question_count: values.questionCount,
-        follow_up_count: values.followUpCount,
-      })
+      const session = await createInterviewSession(toCreatePayload(values, { resume_id: interviewResume.id }))
       setInterviewResume(null)
       onInterviewCreated?.(session.id)
     } catch (error) {
@@ -194,7 +184,7 @@ export function LibraryPage({ onInterviewCreated }: LibraryPageProps) {
       />
 
       <InterviewSetupDialog
-        source={interviewResume ? { label: '简历', name: interviewResume.name } : null}
+        source={interviewResume ? { kind: 'resume', label: '简历', name: interviewResume.name } : null}
         open={Boolean(interviewResume)}
         isSubmitting={isCreatingInterview}
         onClose={() => {

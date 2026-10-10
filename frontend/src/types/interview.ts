@@ -13,8 +13,29 @@ export type RubricKey =
 
 export type RubricScores = Partial<Record<RubricKey, number>>
 
+export type InterviewStage = 'intro' | 'technical' | 'project' | 'reverse'
+
+/** One stage of a duration-planned interview. */
+export interface StagePlanItem {
+  stage: InterviewStage
+  label: string
+  minutes: number
+  question_count: number
+}
+
+/** An interview direction defined by a SKILL.md file on the backend. */
+export interface InterviewSkill {
+  id: string
+  name: string
+  description: string
+  target_role: string
+  categories: Array<{ label: string; weight: number }>
+}
+
 export interface InterviewSession {
   id: string
+  /** Interview direction; may be combined with a resume or knowledge bases. */
+  skill_id: string | null
   /** Set for resume-based interviews; knowledge base interviews use knowledge_base_ids instead. */
   resume_id: string | null
   knowledge_base_ids: string[]
@@ -25,6 +46,9 @@ export interface InterviewSession {
   /** Main questions; each is followed by follow_up_count follow-up questions. */
   question_count: number
   follow_up_count: number
+  /** Set for interviews planned by duration; stage_plan is empty otherwise. */
+  duration_minutes: number | null
+  stage_plan: StagePlanItem[]
   status: InterviewStatus | string
   current_question_index: number
   overall_score: number | null
@@ -41,6 +65,8 @@ export interface InterviewQuestion {
   is_follow_up: boolean
   question: string
   category: string
+  /** Empty on questions created before interviews had stages. */
+  stage: InterviewStage | null
   difficulty: string
   reference_points_json: unknown
   sort_order: number
@@ -97,12 +123,15 @@ export interface InterviewReport {
   updated_at: string
 }
 
-/** Provide either resume_id or knowledge_base_ids. */
+/** Provide a skill_id (with duration_minutes), or exactly one of resume_id and knowledge_base_ids. */
 export interface CreateInterviewPayload {
+  skill_id?: string
+  duration_minutes?: number
   resume_id?: string
   knowledge_base_ids?: string[]
   target_role: string
   difficulty: InterviewDifficulty
-  question_count: number
+  /** Ignored when duration_minutes is set: the stage plan decides the number of questions. */
+  question_count?: number
   follow_up_count?: number
 }

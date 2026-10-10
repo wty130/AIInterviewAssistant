@@ -8,25 +8,56 @@ InterviewStatus = Literal["created", "questioning", "answering", "finished", "fa
 
 
 class InterviewCreate(BaseModel):
-    """Questions come from either an analyzed resume or one or more knowledge bases."""
+    """Questions come from a skill (interview direction), an analyzed resume or knowledge bases.
 
+    Without a skill, exactly one of resume and knowledge bases is required. A skill can stand alone or be
+    combined with a resume (adds project questions) and knowledge bases (extra material).
+    """
+
+    skill_id: Optional[str] = Field(default=None, max_length=64)
     resume_id: Optional[str] = None
     knowledge_base_ids: list[str] = Field(default_factory=list, max_length=20)
     target_role: str = Field(default="Python 后端开发", min_length=1, max_length=120)
     difficulty: InterviewDifficulty = "中等"
+    # With a duration, the stage plan decides the number of main questions and question_count is ignored.
+    duration_minutes: Optional[int] = Field(default=None, ge=10, le=90)
     # Main questions; each one is followed by follow_up_count pre-generated follow-ups.
     question_count: int = Field(default=3, ge=1, le=20)
     follow_up_count: int = Field(default=0, ge=0, le=3)
 
     @model_validator(mode="after")
-    def require_single_source(self) -> "InterviewCreate":
-        if bool(self.resume_id) == bool(self.knowledge_base_ids):
-            raise ValueError("请选择一份简历，或至少一个知识库作为面试来源")
+    def require_source(self) -> "InterviewCreate":
+        if self.skill_id:
+            if self.duration_minutes is None:
+                raise ValueError("按面试方向出题时需要设置面试时长")
+        elif bool(self.resume_id) == bool(self.knowledge_base_ids):
+            raise ValueError("请选择面试方向、一份简历，或至少一个知识库作为面试来源")
         return self
+
+
+class StagePlanOut(BaseModel):
+    stage: str
+    label: str
+    minutes: int
+    question_count: int
+
+
+class SkillCategoryOut(BaseModel):
+    label: str
+    weight: float
+
+
+class SkillOut(BaseModel):
+    id: str
+    name: str
+    description: str
+    target_role: str
+    categories: list[SkillCategoryOut]
 
 
 class InterviewSessionOut(BaseModel):
     id: str
+    skill_id: Optional[str] = None
     resume_id: Optional[str] = None
     knowledge_base_ids: list[str] = Field(default_factory=list)
     source_title: Optional[str] = None
@@ -34,6 +65,8 @@ class InterviewSessionOut(BaseModel):
     difficulty: str
     question_count: int
     follow_up_count: int = 0
+    duration_minutes: Optional[int] = None
+    stage_plan: list[StagePlanOut] = Field(default_factory=list)
     status: str
     current_question_index: int
     overall_score: Optional[int] = None
@@ -47,6 +80,7 @@ class InterviewQuestionCreate(BaseModel):
     # Follow-ups are linked to the closest preceding main question in the same batch.
     is_follow_up: bool = False
     category: str = "resume"
+    stage: Optional[str] = None
     difficulty: str = "中等"
     reference_points_json: Optional[Any] = None
     sort_order: int = 0
@@ -59,6 +93,7 @@ class InterviewQuestionOut(BaseModel):
     is_follow_up: bool = False
     question: str
     category: str
+    stage: Optional[str] = None
     difficulty: str
     reference_points_json: Optional[Any] = None
     sort_order: int

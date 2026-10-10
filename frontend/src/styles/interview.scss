@@ -21,6 +21,17 @@
   gap: 16px;
 }
 
+.interview-records-header__actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+
+  .MuiButton-root {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+}
+
 .interview-title {
   display: flex;
   align-items: center;
@@ -594,7 +605,8 @@
     padding: 16px;
   }
 
-  .interview-records-header {
+  .interview-records-header,
+  .interview-records-header__actions {
     align-items: stretch;
     flex-direction: column;
   }
@@ -613,4 +625,19 @@
   .mock-answer-actions {
     flex-direction: row;
   }
+}
+
+.mock-stage-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-top: 14px;
+}
+
+.mock-stage-progress__stages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }

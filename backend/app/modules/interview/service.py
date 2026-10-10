@@ -1,10 +1,12 @@
 import logging
 import random
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 from uuid import uuid4
 
 from fastapi import HTTPException, status
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -15,9 +17,18 @@ from app.modules.ai.interview_prompts import (
     build_interview_questions_prompt,
     build_knowledge_interview_questions_prompt,
     build_report_summary_prompt,
+    build_skill_interview_questions_prompt,
 )
 from app.modules.interview.models import InterviewAnswer, InterviewQuestion, InterviewReport, InterviewSession
-from app.modules.interview.rubric import ALL_DIMENSIONS, RubricDimension, canonical_key, rubric_for, weighted_score
+from app.modules.interview.rubric import (
+    ALL_DIMENSIONS,
+    KNOWLEDGE_RUBRIC,
+    RESUME_RUBRIC,
+    RubricDimension,
+    canonical_key,
+    rubric_for,
+    weighted_score,
+)
 from app.modules.interview.schemas import (
     InterviewAnswerCreate,
     InterviewAnswerOut,
@@ -28,6 +39,18 @@ from app.modules.interview.schemas import (
     InterviewQuestionReviewOut,
     InterviewReportOut,
     InterviewSessionOut,
+    SkillCategoryOut,
+    SkillOut,
+    StagePlanOut,
+)
+from app.modules.interview.skills import Skill, category_quota, difficulty_quota, get_skill, list_skills
+from app.modules.interview.stages import (
+    QUESTION_STAGES,
+    STAGE_LABELS,
+    UNSCORED_STAGES,
+    StagePlan,
+    plan_stages,
+    stage_question_count,
 )
 from app.modules.knowledge.models import DocumentChunk, KnowledgeBase
 from app.modules.resume.models import Resume, ResumeAnalysis
@@ -43,6 +66,29 @@ LOCAL_FOLLOW_UP_TEMPLATES = [
     "这个方案有哪些边界情况或副作用？你会如何验证它真的生效？",
 ]
 
+FIXED_STAGE_QUESTIONS = {
+    "intro": (
+        "请先做一个简短的自我介绍（1～2 分钟），重点讲讲与{target_role}相关的经历和亮点。",
+        ["背景概述", "与岗位相关的核心经历", "个人亮点与求职动机"],
+    ),
+    "reverse": (
+        "我这边的问题差不多了，你有什么想问我的吗？比如团队、业务方向、技术栈或者对这个岗位的期望。",
+        [],
+    ),
+}
+UNSCORED_STAGE_FEEDBACK = {
+    "intro": "自我介绍环节不计分。建议控制在 1～2 分钟，突出与目标岗位最相关的经历和亮点。",
+    "reverse": "反问环节不计分。好的反问通常围绕团队、业务方向、技术挑战和岗位期望展开。",
+}
+# Recent interviews with the same source whose questions should not come up again.
+HISTORY_SESSION_LIMIT = 20
+HISTORY_PROMPT_LIMIT = 60
+# Character-level similarity of normalized question text above which a question counts as a repeat.
+SIMILAR_QUESTION_RATIO = 0.85
+# The first request plus top-ups for questions dropped as repeats.
+QUESTION_GENERATION_ROUNDS = 3
+_NON_WORD = re.compile(r"[\W_]+")
+
 _random = random.Random()
 logger = logging.getLogger(__name__)
 # Bump to rebuild cached reports when the report format changes.
@@ -50,47 +96,113 @@ REPORT_VERSION = 2
 REPORT_SUMMARY_MAX_ITEMS = 5
 
 
+def list_interview_skills() -> list[SkillOut]:
+    return [
+        SkillOut(
+            id=skill.id,
+            name=skill.name,
+            description=skill.description,
+            target_role=skill.target_role,
+            categories=[SkillCategoryOut(label=category.label, weight=category.weight) for category in skill.categories],
+        )
+        for skill in list_skills()
+    ]
+
+
+def preview_stage_plan(
+    duration_minutes: int,
+    follow_up_count: int,
+    skill_id: str | None,
+    has_resume: bool,
+    has_knowledge: bool,
+) -> list[StagePlanOut]:
+    skill = get_skill(skill_id) if skill_id else None
+    if not (skill or has_resume or has_knowledge):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请先选择面试方向、简历或知识库")
+    plans = _plan_stages_for(
+        duration_minutes,
+        follow_up_count,
+        skill,
+        has_technical=bool(skill or has_knowledge),
+        has_project=has_resume,
+    )
+    return [StagePlanOut(**plan.to_json()) for plan in plans]
+
+
+def _plan_stages_for(
+    duration_minutes: int,
+    follow_up_count: int,
+    skill: Skill | None,
+    has_technical: bool,
+    has_project: bool,
+) -> list[StagePlan]:
+    return plan_stages(
+        duration_minutes,
+        follow_up_count,
+        has_technical=has_technical,
+        has_project=has_project,
+        stage_ratio=skill.stage_ratio if skill else None,
+    )
+
+
 def create_interview_session(db: Session, payload: InterviewCreate) -> InterviewSessionOut:
-    if payload.knowledge_base_ids:
-        knowledge_bases = _get_ready_knowledge_bases(db, payload.knowledge_base_ids)
-        session = InterviewSession(
-            resume_id=None,
-            knowledge_base_ids=[knowledge_base.id for knowledge_base in knowledge_bases],
-            source_title=_build_knowledge_source_title(knowledge_bases),
-            target_role=payload.target_role,
-            difficulty=payload.difficulty,
-            question_count=payload.question_count,
-            follow_up_count=payload.follow_up_count,
-            status="created",
-            current_question_index=0,
-        )
-    else:
-        resume = db.query(Resume).filter(Resume.id == payload.resume_id).first()
-        if not resume:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Resume not found",
-            )
+    skill = get_skill(payload.skill_id) if payload.skill_id else None
+    knowledge_bases = _get_ready_knowledge_bases(db, payload.knowledge_base_ids) if payload.knowledge_base_ids else []
+    resume = _get_analyzed_resume(db, payload.resume_id) if payload.resume_id else None
 
-        if resume.status != "analyzed":
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Resume must be analyzed before starting an interview",
-            )
-
-        session = InterviewSession(
-            resume_id=payload.resume_id,
-            target_role=payload.target_role,
-            difficulty=payload.difficulty,
-            question_count=payload.question_count,
-            follow_up_count=payload.follow_up_count,
-            status="created",
-            current_question_index=0,
+    question_count = payload.question_count
+    stage_plan_json = None
+    if payload.duration_minutes is not None:
+        plans = _plan_stages_for(
+            payload.duration_minutes,
+            payload.follow_up_count,
+            skill,
+            has_technical=bool(skill or knowledge_bases),
+            has_project=resume is not None,
         )
+        stage_plan_json = [plan.to_json() for plan in plans]
+        question_count = sum(plan.question_count for plan in plans if plan.stage in QUESTION_STAGES)
+
+    session = InterviewSession(
+        skill_id=skill.id if skill else None,
+        resume_id=resume.id if resume else None,
+        knowledge_base_ids=[knowledge_base.id for knowledge_base in knowledge_bases] or None,
+        source_title=_build_source_title(skill, knowledge_bases, resume),
+        target_role=payload.target_role,
+        difficulty=payload.difficulty,
+        question_count=question_count,
+        follow_up_count=payload.follow_up_count,
+        duration_minutes=payload.duration_minutes,
+        stage_plan_json=stage_plan_json,
+        status="created",
+        current_question_index=0,
+    )
     db.add(session)
     db.commit()
     db.refresh(session)
     return _session_to_out(session)
+
+
+def _get_analyzed_resume(db: Session, resume_id: str) -> Resume:
+    resume = _get_resume_or_404(db, resume_id)
+    if resume.status != "analyzed":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Resume must be analyzed before starting an interview",
+        )
+    return resume
+
+
+def _build_source_title(skill: Skill | None, knowledge_bases: list[KnowledgeBase], resume: Resume | None) -> str | None:
+    """Snapshot of the source names; resume-only interviews show the live resume name instead."""
+    parts = []
+    if skill:
+        parts.append(skill.name)
+    if knowledge_bases:
+        parts.append(_build_knowledge_source_title(knowledge_bases))
+    if skill and resume:
+        parts.append(resume.file_name)
+    return " · ".join(parts)[:255] or None
 
 
 def list_interview_sessions(db: Session) -> list[InterviewSessionOut]:
@@ -131,6 +243,7 @@ def add_interview_questions(
             parent_question_id=parent.id if question.is_follow_up and parent else None,
             question=question.question,
             category=question.category,
+            stage=question.stage,
             difficulty=question.difficulty,
             reference_points_json=question.reference_points_json,
             sort_order=question.sort_order,
@@ -148,91 +261,261 @@ def add_interview_questions(
     return [_question_to_out(question) for question in created_questions]
 
 
+@dataclass(frozen=True)
+class KnowledgeExcerpt:
+    knowledge_base_name: str
+    question: str | None
+    content: str
+
+
+@dataclass
+class _QuestionGroup:
+    """A main question with its pre-generated follow-ups; kept or dropped as a whole."""
+
+    stage: str
+    main: InterviewQuestionCreate
+    follow_ups: list[InterviewQuestionCreate] = field(default_factory=list)
+
+
+@dataclass
+class _QuestionSource:
+    skill: Skill | None
+    resume: Resume | None
+    analysis: ResumeAnalysis | None
+    excerpts: list[KnowledgeExcerpt]
+
+
+class _QuestionHistory:
+    """Questions a new one must not repeat: this session's, ones accepted so far, and recently practiced ones."""
+
+    def __init__(self, session_questions: list[str], practiced_questions: list[str]):
+        self._pinned: list[str] = []
+        self._practiced = practiced_questions
+        self._normalized: list[str] = []
+        for question in practiced_questions:
+            self._normalized.append(_normalize_question(question))
+        for question in session_questions:
+            self.add(question)
+
+    def add(self, question: str) -> None:
+        self._pinned.append(question)
+        self._normalized.append(_normalize_question(question))
+
+    def is_repeat(self, question: str) -> bool:
+        normalized = _normalize_question(question)
+        for other in self._normalized:
+            if normalized == other:
+                return True
+            matcher = SequenceMatcher(None, normalized, other)
+            if (
+                matcher.real_quick_ratio() >= SIMILAR_QUESTION_RATIO
+                and matcher.quick_ratio() >= SIMILAR_QUESTION_RATIO
+                and matcher.ratio() >= SIMILAR_QUESTION_RATIO
+            ):
+                return True
+        return False
+
+    def prompt_questions(self) -> list[str]:
+        return self._pinned + self._practiced[:HISTORY_PROMPT_LIMIT]
+
+
+def _normalize_question(question: str) -> str:
+    return _NON_WORD.sub("", question.lower())
+
+
 def generate_interview_questions(db: Session, session_id: str, ai_chat=chat_json) -> list[InterviewQuestionOut]:
     session = _get_session_or_404(db, session_id)
-    if session.knowledge_base_ids:
-        return _generate_knowledge_interview_questions(db, session, ai_chat)
+    if session.stage_plan_json and session.questions:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="本场面试的题目已经生成")
 
-    resume = _get_resume_or_404(db, session.resume_id)
-    analysis = _get_latest_analysis_or_404(db, resume.id)
-    existing_questions = [question.question for question in session.questions]
-    resume_context = _build_resume_context_for_interview(resume.content_text or "", analysis.result_json or {})
+    needs = {stage: count for stage, count in _question_stage_counts(session).items() if count > 0}
+    source = _load_question_source(db, session, needs)
+    history = _QuestionHistory(
+        [question.question for question in session.questions],
+        _recent_practiced_questions(db, session),
+    )
+    groups = _collect_question_groups(session, source, needs, history, ai_chat)
+    return add_interview_questions(db, session.id, _arrange_questions(session, groups))
+
+
+def _question_stage_counts(session: InterviewSession) -> dict[str, int]:
+    if session.stage_plan_json:
+        return {stage: stage_question_count(session.stage_plan_json, stage) for stage in QUESTION_STAGES}
+    # Sessions created without a duration ask question_count questions from their only source.
+    return {"technical" if session.knowledge_base_ids else "project": session.question_count}
+
+
+def _load_question_source(db: Session, session: InterviewSession, needs: dict[str, int]) -> _QuestionSource:
+    skill = get_skill(session.skill_id) if session.skill_id else None
+    resume = analysis = None
+    if session.resume_id:
+        resume = _get_resume_or_404(db, session.resume_id)
+        analysis = _get_latest_analysis_or_404(db, resume.id)
+
+    excerpts: list[KnowledgeExcerpt] = []
+    if session.knowledge_base_ids:
+        excerpts = _sample_knowledge_excerpts(
+            db,
+            session.knowledge_base_ids,
+            limit=min(
+                max(needs.get("technical", 0) * KNOWLEDGE_EXCERPTS_PER_QUESTION, KNOWLEDGE_MIN_EXCERPTS),
+                KNOWLEDGE_MAX_EXCERPTS,
+            ),
+        )
+        if not excerpts:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="所选知识库中没有可用于出题的内容，请确认知识库已解析完成",
+            )
+    return _QuestionSource(skill=skill, resume=resume, analysis=analysis, excerpts=excerpts)
+
+
+def _recent_practiced_questions(db: Session, session: InterviewSession) -> list[str]:
+    """Main questions from recent interviews with the same source, newest first."""
+    query = db.query(InterviewSession).filter(InterviewSession.id != session.id)
+    if session.skill_id:
+        query = query.filter(InterviewSession.skill_id == session.skill_id)
+    elif session.resume_id:
+        query = query.filter(InterviewSession.resume_id == session.resume_id)
+    else:
+        query = query.filter(InterviewSession.skill_id.is_(None), InterviewSession.resume_id.is_(None))
+    candidates = query.order_by(InterviewSession.created_at.desc()).limit(HISTORY_SESSION_LIMIT * 5).all()
+    if not session.skill_id and not session.resume_id:
+        knowledge_base_ids = set(session.knowledge_base_ids or [])
+        candidates = [item for item in candidates if knowledge_base_ids & set(item.knowledge_base_ids or [])]
+    session_ids = [item.id for item in candidates[:HISTORY_SESSION_LIMIT]]
+    if not session_ids:
+        return []
+
+    rows = (
+        db.query(InterviewQuestion.question)
+        .filter(
+            InterviewQuestion.session_id.in_(session_ids),
+            InterviewQuestion.parent_question_id.is_(None),
+            or_(InterviewQuestion.stage.is_(None), InterviewQuestion.stage.in_(QUESTION_STAGES)),
+        )
+        .order_by(InterviewQuestion.created_at.desc())
+        .all()
+    )
+    return list(dict.fromkeys(row.question for row in rows))
+
+
+def _collect_question_groups(
+    session: InterviewSession,
+    source: _QuestionSource,
+    needs: dict[str, int],
+    history: _QuestionHistory,
+    ai_chat,
+) -> list[_QuestionGroup]:
+    """Ask for questions, drop repeats of earlier ones, and ask again for the shortfall a limited number of times."""
+    accepted: dict[str, list[_QuestionGroup]] = {stage: [] for stage in needs}
+    for round_index in range(QUESTION_GENERATION_ROUNDS):
+        missing = {stage: count - len(accepted[stage]) for stage, count in needs.items() if count > len(accepted[stage])}
+        if not missing:
+            break
+
+        prompt, default_category = _build_question_prompt(session, source, missing, history.prompt_questions())
+        is_local_fallback = False
+        try:
+            result = ai_chat(INTERVIEW_SYSTEM_PROMPT, prompt)
+            groups = _parse_question_groups(result, session, missing, default_category)
+        except Exception as exc:
+            if round_index > 0:
+                # Keep the questions already accepted rather than failing the whole generation.
+                logger.warning("Topping up repeated questions failed for session %s: %s", session.id, exc)
+                break
+            if isinstance(exc, HTTPException):
+                raise
+            if not settings.local_ai_fallback_active:
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail=f"AI question generation failed: {exc}",
+                ) from exc
+            groups = _build_local_question_groups(session, source, missing, history.prompt_questions())
+            is_local_fallback = True
+
+        for group in groups:
+            stage_groups = accepted.get(group.stage)
+            if stage_groups is None or len(stage_groups) >= needs[group.stage]:
+                continue
+            # Local templates differ only in their topic, so they would read as repeats of each other.
+            if not is_local_fallback and history.is_repeat(group.main.question):
+                logger.info("Dropped a repeated interview question for session %s: %s", session.id, group.main.question)
+                continue
+            history.add(group.main.question)
+            stage_groups.append(group)
+        if is_local_fallback:
+            break
+
+    if not any(accepted.values()):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="AI question generation returned no new questions",
+        )
+    return [group for stage in QUESTION_STAGES for group in accepted.get(stage, [])]
+
+
+def _build_question_prompt(
+    session: InterviewSession,
+    source: _QuestionSource,
+    missing: dict[str, int],
+    avoided_questions: list[str],
+) -> tuple[str, str]:
+    """The prompt for the missing questions and the category to use when the model leaves it out."""
+    follow_up_count = session.follow_up_count or 0
+    technical_count = missing.get("technical", 0)
+    project_count = missing.get("project", 0)
+    resume_context = (
+        _build_resume_context_for_interview(source.resume.content_text or "", source.analysis.result_json or {})
+        if source.resume and source.analysis
+        else ""
+    )
+
+    if source.skill:
+        prompt = build_skill_interview_questions_prompt(
+            skill_name=source.skill.name,
+            skill_guide=source.skill.guide,
+            target_role=session.target_role,
+            technical_count=technical_count,
+            category_quota=category_quota(source.skill, technical_count),
+            difficulty_quota=difficulty_quota(source.skill, session.difficulty, technical_count),
+            project_count=project_count,
+            resume_context=resume_context if project_count else "",
+            knowledge_context=_format_knowledge_excerpts(source.excerpts) if technical_count else "",
+            avoided_questions=avoided_questions,
+            follow_up_count=follow_up_count,
+        )
+        return prompt, "技术考察"
+
+    if source.excerpts:
+        prompt = build_knowledge_interview_questions_prompt(
+            knowledge_context=_format_knowledge_excerpts(source.excerpts),
+            target_role=session.target_role,
+            difficulty=session.difficulty,
+            question_count=technical_count,
+            existing_questions=avoided_questions,
+            follow_up_count=follow_up_count,
+        )
+        return prompt, "知识点"
+
     prompt = build_interview_questions_prompt(
         resume_text=resume_context,
-        analysis_json=analysis.result_json or {},
+        analysis_json=(source.analysis.result_json or {}) if source.analysis else {},
         target_role=session.target_role,
         difficulty=session.difficulty,
-        question_count=session.question_count,
-        existing_questions=existing_questions,
-        follow_up_count=session.follow_up_count or 0,
+        question_count=project_count,
+        existing_questions=avoided_questions,
+        follow_up_count=follow_up_count,
     )
-
-    try:
-        result = ai_chat(INTERVIEW_SYSTEM_PROMPT, prompt)
-    except Exception as exc:
-        if settings.local_ai_fallback_active:
-            return add_interview_questions(
-                db,
-                session_id,
-                _with_local_follow_ups(
-                    _build_local_interview_questions(session, resume, analysis, existing_questions),
-                    session.follow_up_count or 0,
-                ),
-            )
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"AI question generation failed: {exc}",
-        ) from exc
-
-    return add_interview_questions(db, session_id, _parse_ai_questions(result, session, default_category="项目深挖"))
+    return prompt, "项目深挖"
 
 
-def _generate_knowledge_interview_questions(db: Session, session: InterviewSession, ai_chat) -> list[InterviewQuestionOut]:
-    excerpts = _sample_knowledge_excerpts(
-        db,
-        session.knowledge_base_ids or [],
-        limit=min(
-            max(session.question_count * KNOWLEDGE_EXCERPTS_PER_QUESTION, KNOWLEDGE_MIN_EXCERPTS),
-            KNOWLEDGE_MAX_EXCERPTS,
-        ),
-    )
-    if not excerpts:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="所选知识库中没有可用于出题的内容，请确认知识库已解析完成",
-        )
-
-    existing_questions = [question.question for question in session.questions]
-    prompt = build_knowledge_interview_questions_prompt(
-        knowledge_context=_format_knowledge_excerpts(excerpts),
-        target_role=session.target_role,
-        difficulty=session.difficulty,
-        question_count=session.question_count,
-        existing_questions=existing_questions,
-        follow_up_count=session.follow_up_count or 0,
-    )
-
-    try:
-        result = ai_chat(INTERVIEW_SYSTEM_PROMPT, prompt)
-    except Exception as exc:
-        if settings.local_ai_fallback_active:
-            return add_interview_questions(
-                db,
-                session.id,
-                _with_local_follow_ups(
-                    _build_local_knowledge_interview_questions(session, excerpts, existing_questions),
-                    session.follow_up_count or 0,
-                ),
-            )
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"AI question generation failed: {exc}",
-        ) from exc
-
-    return add_interview_questions(db, session.id, _parse_ai_questions(result, session, default_category="知识点"))
-
-
-def _parse_ai_questions(result, session: InterviewSession, default_category: str) -> list[InterviewQuestionCreate]:
+def _parse_question_groups(
+    result,
+    session: InterviewSession,
+    missing: dict[str, int],
+    default_category: str,
+) -> list[_QuestionGroup]:
     raw_questions = result.get("questions") if isinstance(result, dict) else None
     if not isinstance(raw_questions, list) or not raw_questions:
         raise HTTPException(
@@ -240,42 +523,53 @@ def _parse_ai_questions(result, session: InterviewSession, default_category: str
             detail="AI question generation returned no questions",
         )
 
-    main_items = [
-        item for item in raw_questions if isinstance(item, dict) and str(item.get("question", "")).strip()
-    ][: session.question_count]
-    sort_offset = len(session.questions)
     follow_up_count = session.follow_up_count or 0
-    question_payloads: list[InterviewQuestionCreate] = []
-    for item in main_items:
+    remaining = dict(missing)
+    groups: list[_QuestionGroup] = []
+    for item in raw_questions:
+        if not isinstance(item, dict) or not str(item.get("question", "")).strip():
+            continue
+        stage = _pick_stage(item.get("stage"), remaining)
+        if stage is None:
+            continue
+        remaining[stage] -= 1
+
         category = str(item.get("category", default_category)).strip() or default_category
         difficulty = str(item.get("difficulty", session.difficulty)).strip() or session.difficulty
-        question_payloads.append(
-            InterviewQuestionCreate(
-                question=str(item.get("question", "")).strip(),
-                category=category,
-                difficulty=difficulty,
-                reference_points_json=item.get("referencePoints") or item.get("reference_points") or [],
-                sort_order=sort_offset + len(question_payloads),
-            )
+        main = InterviewQuestionCreate(
+            question=str(item.get("question", "")).strip(),
+            category=category,
+            stage=stage,
+            difficulty=difficulty,
+            reference_points_json=item.get("referencePoints") or item.get("reference_points") or [],
         )
-        for follow_up_text, reference_points in _parse_follow_ups(item)[:follow_up_count]:
-            question_payloads.append(
-                InterviewQuestionCreate(
-                    question=follow_up_text,
-                    is_follow_up=True,
-                    category=f"{category} · 追问",
-                    difficulty=difficulty,
-                    reference_points_json=reference_points,
-                    sort_order=sort_offset + len(question_payloads),
-                )
+        follow_ups = [
+            InterviewQuestionCreate(
+                question=follow_up_text,
+                is_follow_up=True,
+                category=f"{category} · 追问",
+                stage=stage,
+                difficulty=difficulty,
+                reference_points_json=reference_points,
             )
+            for follow_up_text, reference_points in _parse_follow_ups(item)[:follow_up_count]
+        ]
+        groups.append(_QuestionGroup(stage=stage, main=main, follow_ups=follow_ups))
 
-    if not question_payloads:
+    if not groups:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="AI question generation returned invalid questions",
         )
-    return question_payloads
+    return groups
+
+
+def _pick_stage(raw_stage, remaining: dict[str, int]) -> str | None:
+    """The stage the model asked for if it still has room, otherwise the first stage that does."""
+    stage = str(raw_stage or "").strip().lower()
+    if remaining.get(stage, 0) > 0:
+        return stage
+    return next((candidate for candidate in QUESTION_STAGES if remaining.get(candidate, 0) > 0), None)
 
 
 def _parse_follow_ups(item: dict) -> list[tuple[str, list]]:
@@ -293,26 +587,91 @@ def _parse_follow_ups(item: dict) -> list[tuple[str, list]]:
     return follow_ups
 
 
-def _with_local_follow_ups(main_questions: list[InterviewQuestionCreate], follow_up_count: int) -> list[InterviewQuestionCreate]:
-    """Insert generic follow-ups after each locally generated main question and renumber sort order."""
-    if not main_questions:
-        return main_questions
-    start = main_questions[0].sort_order
-    result: list[InterviewQuestionCreate] = []
-    for main in main_questions:
-        result.append(main.model_copy(update={"sort_order": start + len(result)}))
-        for template in LOCAL_FOLLOW_UP_TEMPLATES[:follow_up_count]:
-            result.append(
+def _build_local_question_groups(
+    session: InterviewSession,
+    source: _QuestionSource,
+    missing: dict[str, int],
+    existing_questions: list[str],
+) -> list[_QuestionGroup]:
+    """Template questions for local development when the model is unavailable."""
+    main_questions: list[InterviewQuestionCreate] = []
+    technical_count = missing.get("technical", 0)
+    if technical_count:
+        if source.skill:
+            main_questions += _build_local_skill_questions(session, source.skill, technical_count)
+        else:
+            main_questions += _build_local_knowledge_interview_questions(
+                session, source.excerpts, existing_questions, technical_count
+            )
+    project_count = missing.get("project", 0)
+    if project_count and source.resume and source.analysis:
+        main_questions += _build_local_interview_questions(
+            session, source.resume, source.analysis, existing_questions, project_count
+        )
+
+    follow_up_count = session.follow_up_count or 0
+    return [
+        _QuestionGroup(
+            stage=main.stage,
+            main=main,
+            follow_ups=[
                 InterviewQuestionCreate(
                     question=template,
                     is_follow_up=True,
                     category=f"{main.category} · 追问",
+                    stage=main.stage,
                     difficulty=main.difficulty,
                     reference_points_json=main.reference_points_json,
-                    sort_order=start + len(result),
                 )
-            )
-    return result
+                for template in LOCAL_FOLLOW_UP_TEMPLATES[:follow_up_count]
+            ],
+        )
+        for main in main_questions
+    ]
+
+
+def _build_local_skill_questions(session: InterviewSession, skill: Skill, count: int) -> list[InterviewQuestionCreate]:
+    labels = [label for label, _ in category_quota(skill, count)]
+    return [
+        InterviewQuestionCreate(
+            question=(
+                f"请结合实际经验，讲讲「{label}」中你最熟悉的一个核心知识点：它解决什么问题、底层原理是什么、"
+                "使用时有哪些坑？（本地开发降级生成）"
+            ),
+            category=label,
+            stage="technical",
+            difficulty=session.difficulty,
+            reference_points_json=["适用场景", "底层原理", "常见问题与规避"],
+        )
+        for label in labels
+    ]
+
+
+def _arrange_questions(session: InterviewSession, groups: list[_QuestionGroup]) -> list[InterviewQuestionCreate]:
+    """Fixed intro and reverse questions around the generated ones, numbered after existing questions."""
+    planned_stages = {item.get("stage") for item in session.stage_plan_json or []}
+    ordered: list[InterviewQuestionCreate] = []
+    if "intro" in planned_stages:
+        ordered.append(_fixed_stage_question(session, "intro"))
+    for group in groups:
+        ordered.append(group.main)
+        ordered.extend(group.follow_ups)
+    if "reverse" in planned_stages:
+        ordered.append(_fixed_stage_question(session, "reverse"))
+
+    start = len(session.questions)
+    return [question.model_copy(update={"sort_order": start + index}) for index, question in enumerate(ordered)]
+
+
+def _fixed_stage_question(session: InterviewSession, stage: str) -> InterviewQuestionCreate:
+    text, reference_points = FIXED_STAGE_QUESTIONS[stage]
+    return InterviewQuestionCreate(
+        question=text.format(target_role=session.target_role),
+        category=STAGE_LABELS[stage],
+        stage=stage,
+        difficulty=session.difficulty,
+        reference_points_json=reference_points,
+    )
 
 
 def submit_interview_answer(
@@ -356,7 +715,19 @@ def evaluate_interview_answer(
 ) -> InterviewAnswerOut:
     session = _get_session_or_404(db, session_id)
     question = _get_question_or_404(db, session.id, payload.question_id)
-    rubric = rubric_for(bool(session.knowledge_base_ids))
+    if question.stage in UNSCORED_STAGES:
+        return _store_answer(
+            db,
+            session,
+            InterviewAnswer(
+                session_id=session.id,
+                question_id=question.id,
+                answer_text=payload.answer_text,
+                feedback=UNSCORED_STAGE_FEEDBACK[question.stage],
+            ),
+        )
+
+    rubric = _rubric_for_question(session, question)
     prompt = build_answer_evaluation_prompt(
         question=question.question,
         answer_text=payload.answer_text,
@@ -399,12 +770,25 @@ def evaluate_interview_answer(
         weaknesses_json=result.get("weaknesses") or [],
         follow_up_question=result.get("followUpQuestion") or result.get("follow_up_question"),
     )
+    return _store_answer(db, session, answer)
+
+
+def _store_answer(db: Session, session: InterviewSession, answer: InterviewAnswer) -> InterviewAnswerOut:
     db.add(answer)
     db.flush()
     _sync_session_progress(session)
     db.commit()
     db.refresh(answer)
     return _answer_to_out(answer)
+
+
+def _rubric_for_question(session: InterviewSession, question: InterviewQuestion) -> tuple[RubricDimension, ...]:
+    """Technical questions test knowledge, project questions test real experience."""
+    if question.stage == "technical":
+        return KNOWLEDGE_RUBRIC
+    if question.stage == "project":
+        return RESUME_RUBRIC
+    return rubric_for(bool(session.knowledge_base_ids))
 
 
 def get_interview_messages(db: Session, session_id: str) -> dict:
@@ -602,6 +986,7 @@ def _build_local_interview_questions(
     resume: Resume,
     analysis: ResumeAnalysis,
     existing_questions: list[str],
+    count: int,
 ) -> list[InterviewQuestionCreate]:
     summary = ""
     if isinstance(analysis.result_json, dict):
@@ -645,22 +1030,15 @@ def _build_local_interview_questions(
             InterviewQuestionCreate(
                 question=f"{question}（本地开发降级生成，参考：{context}）",
                 category=category,
+                stage="project",
                 difficulty=session.difficulty,
                 reference_points_json=reference_points,
-                sort_order=len(existing_questions) + len(payloads),
             )
         )
-        if len(payloads) >= session.question_count:
+        if len(payloads) >= count:
             break
 
     return payloads
-
-
-@dataclass(frozen=True)
-class KnowledgeExcerpt:
-    knowledge_base_name: str
-    question: str | None
-    content: str
 
 
 def _get_ready_knowledge_bases(db: Session, knowledge_base_ids: list[str]) -> list[KnowledgeBase]:
@@ -752,6 +1130,7 @@ def _build_local_knowledge_interview_questions(
     session: InterviewSession,
     excerpts: list[KnowledgeExcerpt],
     existing_questions: list[str],
+    count: int,
 ) -> list[InterviewQuestionCreate]:
     payloads: list[InterviewQuestionCreate] = []
     existing_set = set(existing_questions)
@@ -765,12 +1144,12 @@ def _build_local_knowledge_interview_questions(
             InterviewQuestionCreate(
                 question=question,
                 category="知识点",
+                stage="technical",
                 difficulty=session.difficulty,
                 reference_points_json=[sentence[:80] for sentence in sentences[:3]] or [excerpt.content[:80]],
-                sort_order=len(existing_questions) + len(payloads),
             )
         )
-        if len(payloads) >= session.question_count:
+        if len(payloads) >= count:
             break
     return payloads
 
@@ -994,6 +1373,7 @@ def _build_report_summary(overall_score: int | None, answered_count: int, practi
 def _session_to_out(session: InterviewSession) -> InterviewSessionOut:
     return InterviewSessionOut(
         id=session.id,
+        skill_id=session.skill_id,
         resume_id=session.resume_id,
         knowledge_base_ids=session.knowledge_base_ids or [],
         source_title=session.source_title,
@@ -1001,6 +1381,8 @@ def _session_to_out(session: InterviewSession) -> InterviewSessionOut:
         difficulty=session.difficulty,
         question_count=session.question_count,
         follow_up_count=session.follow_up_count or 0,
+        duration_minutes=session.duration_minutes,
+        stage_plan=session.stage_plan_json or [],
         status=session.status,
         current_question_index=session.current_question_index,
         overall_score=session.overall_score,
@@ -1018,6 +1400,7 @@ def _question_to_out(question: InterviewQuestion) -> InterviewQuestionOut:
         is_follow_up=question.parent_question_id is not None,
         question=question.question,
         category=question.category,
+        stage=question.stage,
         difficulty=question.difficulty,
         reference_points_json=question.reference_points_json,
         sort_order=question.sort_order,

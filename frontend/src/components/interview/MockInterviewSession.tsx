@@ -6,8 +6,12 @@ import GroupsRoundedIcon from '@mui/icons-material/GroupsRounded'
 import KeyboardVoiceRoundedIcon from '@mui/icons-material/KeyboardVoiceRounded'
 import SendRoundedIcon from '@mui/icons-material/SendRounded'
 import { evaluateInterviewAnswer, generateInterviewQuestions, getInterviewSession } from '../../api/interview'
-import type { InterviewAnswer, InterviewDetail } from '../../types/interview'
+import type { InterviewAnswer, InterviewDetail, InterviewQuestion, InterviewStage } from '../../types/interview'
 import { isKnowledgeSession, rubricLabels } from './interviewDisplay'
+
+// The stage timer is a pacing hint; past this it would only show how long ago the interview was left.
+const MAX_STAGE_TIMER_MINUTES = 180
+const TIMER_TICK_MS = 30_000
 
 interface MockInterviewSessionProps {
   sessionId: string
@@ -143,6 +147,7 @@ export function MockInterviewSession({
           <Typography color="text.secondary">{progressPercent}%</Typography>
         </Box>
         <LinearProgress variant="determinate" value={progressPercent} />
+        <StageProgress session={session} currentQuestion={currentQuestion} />
       </Paper>
 
       {session.questions.length === 0 ? (
@@ -151,9 +156,7 @@ export function MockInterviewSession({
           <Box className="mock-question-card__content">
             <Typography variant="h6">生成面试题</Typography>
             <Typography color="text.secondary">
-              {isKnowledgeSession(session)
-                ? `题目会从「${session.source_title ?? '所选知识库'}」中随机选取资料片段，结合目标岗位和难度生成。`
-                : '题目会基于简历摘要、AI 简历分析报告、目标岗位和难度生成。'}
+              {getGenerationHint(session)}
             </Typography>
             {isGenerating && (
               <Alert severity="info" className="interview-generate-panel__status">
@@ -191,7 +194,7 @@ export function MockInterviewSession({
 
                 {activeAnswer && (
                   <Box className="mock-feedback">
-                    <Chip label={`上一题评分：${activeAnswer.score ?? '-'}/100`} color="primary" />
+                    <Chip label={formatScoreLabel('上一题', activeAnswer.score)} color="primary" />
                     {activeAnswer.rubric_scores_json && (
                       <Box className="interview-rubric">
                         {rubricLabels.map(([key, label]) => {
@@ -234,7 +237,7 @@ export function MockInterviewSession({
                 </Button>
                 {activeAnswer && (
                   <Box className="mock-feedback">
-                    <Chip label={`最后一题评分：${activeAnswer.score ?? '-'}/100`} color="primary" />
+                    <Chip label={formatScoreLabel('最后一题', activeAnswer.score)} color="primary" />
                     <Typography>{activeAnswer.feedback || '暂无反馈'}</Typography>
                     {activeAnswer.follow_up_question && !session.follow_up_count && (
                       <Alert severity="info">追问：{activeAnswer.follow_up_question}</Alert>
@@ -278,12 +281,75 @@ export function MockInterviewSession({
 
       <Box className="mock-interview-footer">
         <Button variant="outlined" onClick={onBackToRecords}>返回面试记录</Button>
-        {isKnowledgeSession(session) ? (
-          <Button variant="outlined" onClick={onBackToKnowledge}>返回知识库</Button>
-        ) : (
-          <Button variant="outlined" onClick={onBackToLibrary}>返回简历库</Button>
-        )}
+        {isKnowledgeSession(session) && <Button variant="outlined" onClick={onBackToKnowledge}>返回知识库</Button>}
+        {session.resume_id && <Button variant="outlined" onClick={onBackToLibrary}>返回简历库</Button>}
       </Box>
     </Box>
   )
+}
+
+function getGenerationHint(session: InterviewDetail) {
+  const plan = session.stage_plan.length
+    ? `本场共 ${session.duration_minutes} 分钟：${session.stage_plan.map((item) => `${item.label} ${item.minutes} 分钟`).join('、')}。`
+    : ''
+  if (session.skill_id) {
+    return `题目会按「${session.source_title ?? '所选方向'}」的考察范围和难度分布生成，并避开你最近练过的题。${plan}`
+  }
+  if (isKnowledgeSession(session)) {
+    return `题目会从「${session.source_title ?? '所选知识库'}」中随机选取资料片段，结合目标岗位和难度生成。${plan}`
+  }
+  return `题目会基于简历摘要、AI 简历分析报告、目标岗位和难度生成。${plan}`
+}
+
+function formatScoreLabel(prefix: string, score: number | null) {
+  return score === null ? `${prefix}不计分` : `${prefix}评分：${score}/100`
+}
+
+function StageProgress({ session, currentQuestion }: { session: InterviewDetail; currentQuestion: InterviewQuestion | null }) {
+  const now = useNow(TIMER_TICK_MS)
+  const currentStage = currentQuestion?.stage
+  if (!session.stage_plan.length || !currentStage) return null
+
+  const plan = session.stage_plan.find((item) => item.stage === currentStage)
+  const elapsedMinutes = Math.max(0, Math.floor((now - getStageStartedAt(session, currentStage)) / 60_000))
+  return (
+    <Box className="mock-stage-progress">
+      <Box className="mock-stage-progress__stages">
+        {session.stage_plan.map((item) => (
+          <Chip
+            key={item.stage}
+            size="small"
+            label={`${item.label} ${item.minutes} 分钟`}
+            color={item.stage === currentStage ? 'primary' : 'default'}
+            variant={item.stage === currentStage ? 'filled' : 'outlined'}
+          />
+        ))}
+      </Box>
+      {plan && elapsedMinutes < MAX_STAGE_TIMER_MINUTES && (
+        <Typography variant="body2" color={elapsedMinutes > plan.minutes ? 'warning.main' : 'text.secondary'}>
+          本阶段已用 {elapsedMinutes} 分钟 / 建议 {plan.minutes} 分钟
+        </Typography>
+      )}
+    </Box>
+  )
+}
+
+/** A stage starts when the last question before it was answered, or when the questions were generated. */
+function getStageStartedAt(session: InterviewDetail, stage: InterviewStage) {
+  const firstQuestion = session.questions.find((question) => question.stage === stage)
+  if (!firstQuestion) return Date.now()
+  const sortOrderById = new Map(session.questions.map((question) => [question.id, question.sort_order]))
+  const previousAnswerTimes = session.answers
+    .filter((answer) => (sortOrderById.get(answer.question_id) ?? Infinity) < firstQuestion.sort_order)
+    .map((answer) => new Date(answer.created_at).getTime())
+  return previousAnswerTimes.length ? Math.max(...previousAnswerTimes) : new Date(firstQuestion.created_at).getTime()
+}
+
+function useNow(intervalMs: number) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), intervalMs)
+    return () => window.clearInterval(timer)
+  }, [intervalMs])
+  return now
 }

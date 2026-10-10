@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.orm import Session
 
 from app.common.response import success
@@ -19,6 +19,8 @@ from app.modules.interview.service import (
     get_interview_report,
     get_interview_session,
     list_interview_sessions,
+    list_interview_skills,
+    preview_stage_plan,
     submit_interview_answer,
 )
 from app.modules.resume.report import build_content_disposition
@@ -36,6 +38,23 @@ def create_interview(payload: InterviewCreate, db: Session = Depends(get_db)):
 def get_interviews(db: Session = Depends(get_db)):
     sessions = list_interview_sessions(db)
     return success([session.model_dump(mode="json") for session in sessions])
+
+
+@router.get("/skills")
+def get_skills():
+    return success([skill.model_dump(mode="json") for skill in list_interview_skills()])
+
+
+@router.get("/stage-plan")
+def get_stage_plan(
+    duration_minutes: int = Query(ge=10, le=90),
+    follow_up_count: int = Query(default=0, ge=0, le=3),
+    skill_id: str | None = None,
+    has_resume: bool = False,
+    has_knowledge: bool = False,
+):
+    plan = preview_stage_plan(duration_minutes, follow_up_count, skill_id, has_resume, has_knowledge)
+    return success([item.model_dump(mode="json") for item in plan])
 
 
 @router.get("/{session_id}")

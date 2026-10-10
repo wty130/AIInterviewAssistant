@@ -23,7 +23,20 @@ export function isKnowledgeSession(session: InterviewSession) {
   return session.knowledge_base_ids.length > 0
 }
 
+export function getSessionKindLabel(session: InterviewSession) {
+  if (session.skill_id) return '专项面试'
+  return isKnowledgeSession(session) ? '知识库面试' : '简历面试'
+}
+
 export function getSourceName(session: InterviewSession, resumeNameById: Map<string, string>) {
-  if (isKnowledgeSession(session)) return session.source_title || '知识库'
+  // Skill and knowledge base interviews keep a snapshot of their source names.
+  if (session.skill_id || isKnowledgeSession(session)) return session.source_title || '模拟面试'
   return (session.resume_id && resumeNameById.get(session.resume_id)) || '未知简历'
+}
+
+export function getQuestionCountLabel(session: InterviewSession) {
+  const questions = session.follow_up_count
+    ? `${session.question_count} 题 · 每题追问 ${session.follow_up_count}`
+    : `${session.question_count} 题`
+  return session.duration_minutes ? `${session.duration_minutes} 分钟 · ${questions}` : questions
 }

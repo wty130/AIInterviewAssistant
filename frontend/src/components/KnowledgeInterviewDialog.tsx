@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { createInterviewSession } from '../api/interview'
-import type { InterviewDifficulty } from '../types/interview'
 import type { KnowledgeBase } from '../types/knowledge'
 import { InterviewSetupDialog } from './InterviewSetupDialog'
+import { toCreatePayload, type InterviewSetupValues } from '../utils/interviewSetup'
 
 interface KnowledgeInterviewDialogProps {
   /** Knowledge bases to draw questions from; the dialog is open while this is non-null. */
@@ -21,23 +21,14 @@ export function KnowledgeInterviewDialog({ knowledgeBases, onClose, onCreated }:
     onClose()
   }
 
-  async function handleSubmit(values: {
-    targetRole: string
-    difficulty: InterviewDifficulty
-    questionCount: number
-    followUpCount: number
-  }) {
+  async function handleSubmit(values: InterviewSetupValues) {
     if (!knowledgeBases?.length) return
     setIsSubmitting(true)
     setError(null)
     try {
-      const session = await createInterviewSession({
-        knowledge_base_ids: knowledgeBases.map((base) => base.id),
-        target_role: values.targetRole,
-        difficulty: values.difficulty,
-        question_count: values.questionCount,
-        follow_up_count: values.followUpCount,
-      })
+      const session = await createInterviewSession(
+        toCreatePayload(values, { knowledge_base_ids: knowledgeBases.map((base) => base.id) }),
+      )
       onCreated(session.id)
     } catch (createError) {
       setError(createError instanceof Error ? createError.message : '创建面试失败')
@@ -48,7 +39,7 @@ export function KnowledgeInterviewDialog({ knowledgeBases, onClose, onCreated }:
 
   return (
     <InterviewSetupDialog
-      source={knowledgeBases?.length ? { label: '知识库', name: formatSourceName(knowledgeBases) } : null}
+      source={knowledgeBases?.length ? { kind: 'knowledge', label: '知识库', name: formatSourceName(knowledgeBases) } : null}
       open={knowledgeBases !== null}
       isSubmitting={isSubmitting}
       error={error}
