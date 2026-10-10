@@ -136,15 +136,34 @@ class InterviewQuestionReviewOut(BaseModel):
     weaknesses: list[str] = Field(default_factory=list)
     follow_up_question: Optional[str] = None
     rubric_scores: dict[str, int] = Field(default_factory=dict)
+    stage: Optional[str] = None
+    reference_answer: str = ""
+    key_points: list[str] = Field(default_factory=list)
+    # The model could not score this answer; it is left out of the averages.
+    degraded: bool = False
+    # Self introduction and the candidate's questions are not scored.
+    unscored: bool = False
+
+
+class CategoryScoreOut(BaseModel):
+    category: str
+    score: int
+    count: int
 
 
 class InterviewReportOut(BaseModel):
     id: str
     session_id: str
+    # pending / running while the answers are evaluated, then ready or failed.
+    status: str
+    error: Optional[str] = None
     overall_score: Optional[int] = None
     answered_count: int
     question_count: int
+    degraded_count: int = 0
     rubric_averages: dict[str, int] = Field(default_factory=dict)
+    category_scores: list[CategoryScoreOut] = Field(default_factory=list)
+    overall_feedback: str = ""
     strengths: list[str] = Field(default_factory=list)
     weaknesses: list[str] = Field(default_factory=list)
     follow_up_questions: list[str] = Field(default_factory=list)

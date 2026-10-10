@@ -16,10 +16,9 @@ from app.modules.ai.interview_prompts import (
     build_answer_evaluation_prompt,
     build_interview_questions_prompt,
     build_knowledge_interview_questions_prompt,
-    build_report_summary_prompt,
     build_skill_interview_questions_prompt,
 )
-from app.modules.interview.models import InterviewAnswer, InterviewQuestion, InterviewReport, InterviewSession
+from app.modules.interview.models import InterviewAnswer, InterviewQuestion, InterviewSession
 from app.modules.interview.rubric import (
     ALL_DIMENSIONS,
     KNOWLEDGE_RUBRIC,
@@ -36,8 +35,6 @@ from app.modules.interview.schemas import (
     InterviewDetailOut,
     InterviewQuestionCreate,
     InterviewQuestionOut,
-    InterviewQuestionReviewOut,
-    InterviewReportOut,
     InterviewSessionOut,
     SkillCategoryOut,
     SkillOut,
@@ -91,9 +88,6 @@ _NON_WORD = re.compile(r"[\W_]+")
 
 _random = random.Random()
 logger = logging.getLogger(__name__)
-# Bump to rebuild cached reports when the report format changes.
-REPORT_VERSION = 2
-REPORT_SUMMARY_MAX_ITEMS = 5
 
 
 def list_interview_skills() -> list[SkillOut]:
@@ -679,32 +673,19 @@ def submit_interview_answer(
     session_id: str,
     payload: InterviewAnswerCreate,
 ) -> InterviewAnswerOut:
+    """Record an answer without scoring it; answers are evaluated together once the interview is finished."""
     session = _get_session_or_404(db, session_id)
-    question = (
-        db.query(InterviewQuestion)
-        .filter(
-            InterviewQuestion.id == payload.question_id,
-            InterviewQuestion.session_id == session.id,
-        )
-        .first()
+    question = _get_question_or_404(db, session.id, payload.question_id)
+    return _store_answer(
+        db,
+        session,
+        InterviewAnswer(
+            session_id=session.id,
+            question_id=question.id,
+            answer_text=payload.answer_text,
+            feedback=UNSCORED_STAGE_FEEDBACK.get(question.stage or ""),
+        ),
     )
-    if not question:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Interview question not found",
-        )
-
-    answer = InterviewAnswer(
-        session_id=session.id,
-        question_id=question.id,
-        answer_text=payload.answer_text,
-    )
-    db.add(answer)
-    session.status = "answering"
-    session.current_question_index = max(session.current_question_index, question.sort_order + 1)
-    db.commit()
-    db.refresh(answer)
-    return _answer_to_out(answer)
 
 
 def evaluate_interview_answer(
@@ -799,44 +780,8 @@ def get_interview_messages(db: Session, session_id: str) -> dict:
     }
 
 
-def get_interview_report(db: Session, session_id: str, ai_chat=None) -> InterviewReportOut:
-    # Resolved at call time so the AI client can be swapped out (e.g. in tests of the HTTP routes).
-    ai_chat = ai_chat or chat_json
-    session = _get_session_or_404(db, session_id)
-    _sync_sessions_progress(db, [session])
-
-    if session.status != "finished":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Interview report is only available after the session is finished",
-        )
-
-    report = (
-        db.query(InterviewReport)
-        .filter(InterviewReport.session_id == session.id)
-        .first()
-    )
-    if report and (report.report_json or {}).get("version") == REPORT_VERSION:
-        return _report_to_out(report)
-
-    report_json = _build_interview_report_json(session, ai_chat)
-    if report:
-        report.overall_score = report_json["overallScore"]
-        report.report_json = report_json
-    else:
-        report = InterviewReport(
-            session_id=session.id,
-            overall_score=report_json["overallScore"],
-            report_json=report_json,
-        )
-        db.add(report)
-    session.summary = report_json["summary"]
-    db.commit()
-    db.refresh(report)
-    return _report_to_out(report)
-
-
 def finish_interview_session(db: Session, session_id: str) -> InterviewSessionOut:
+    """End the interview, possibly before every question is answered; the caller queues the report."""
     session = _get_session_or_404(db, session_id)
     session.status = "finished"
     scored_answers = [answer.score for answer in session.answers if answer.score is not None]
@@ -856,6 +801,9 @@ def _sync_sessions_progress(db: Session, sessions: list[InterviewSession]) -> No
 
 
 def _sync_session_progress(session: InterviewSession) -> bool:
+    if session.status == "finished":
+        # Finished explicitly (possibly before every question was answered).
+        return False
     answered_question_ids = {answer.question_id for answer in session.answers}
     generated_question_count = len(session.questions)
     answered_count = len(answered_question_ids)
@@ -1220,102 +1168,6 @@ def _coerce_score(value) -> int | None:
     return None
 
 
-def _build_interview_report_json(session: InterviewSession, ai_chat=None) -> dict:
-    latest_answers = _get_latest_answers_by_question(session)
-    question_reviews = []
-    strengths = []
-    weaknesses = []
-    follow_up_questions = []
-    rubric_totals: dict[str, list[int]] = {}
-
-    for question in session.questions:
-        answer = latest_answers.get(question.id)
-        if not answer:
-            continue
-
-        answer_strengths = _string_list(answer.strengths_json)
-        answer_weaknesses = _string_list(answer.weaknesses_json)
-        rubric_scores = _normalize_rubric_scores(answer.rubric_scores_json or {})
-
-        strengths.extend(answer_strengths)
-        weaknesses.extend(answer_weaknesses)
-        if answer.follow_up_question:
-            follow_up_questions.append(answer.follow_up_question)
-
-        for key, score in rubric_scores.items():
-            rubric_totals.setdefault(key, []).append(score)
-
-        question_reviews.append(
-            {
-                "questionId": question.id,
-                "isFollowUp": question.parent_question_id is not None,
-                "question": question.question,
-                "answerText": answer.answer_text,
-                "category": question.category,
-                "score": answer.score,
-                "feedback": answer.feedback,
-                "strengths": answer_strengths,
-                "weaknesses": answer_weaknesses,
-                "followUpQuestion": answer.follow_up_question,
-                "rubricScores": rubric_scores,
-            }
-        )
-
-    scored_answers = [answer.score for answer in latest_answers.values() if answer.score is not None]
-    overall_score = round(sum(scored_answers) / len(scored_answers)) if scored_answers else session.overall_score
-    rubric_averages = {
-        key: round(sum(scores) / len(scores))
-        for key, scores in rubric_totals.items()
-        if scores
-    }
-    unique_weaknesses = _unique_strings(weaknesses)
-    condensed = _summarize_report_with_ai(question_reviews, ai_chat) if ai_chat and question_reviews else None
-    if condensed:
-        report_strengths, report_weaknesses, practice_topics = condensed
-    else:
-        report_strengths = _first_item_per_review(question_reviews, "strengths")
-        report_weaknesses = _first_item_per_review(question_reviews, "weaknesses")
-        practice_topics = _build_practice_topics(unique_weaknesses, rubric_averages)
-    summary = _build_report_summary(overall_score, len(question_reviews), practice_topics)
-
-    return {
-        "version": REPORT_VERSION,
-        "overallScore": overall_score,
-        "answeredCount": len(question_reviews),
-        "questionCount": len(session.questions),
-        "rubricAverages": rubric_averages,
-        "strengths": report_strengths,
-        "weaknesses": report_weaknesses,
-        "followUpQuestions": _unique_strings(follow_up_questions),
-        "practiceTopics": practice_topics,
-        "questionReviews": question_reviews,
-        "summary": summary,
-    }
-
-
-def _summarize_report_with_ai(question_reviews: list[dict], ai_chat) -> tuple[list[str], list[str], list[str]] | None:
-    """Condense per-question feedback into a few report-level points; None if the model is unavailable."""
-    try:
-        result = ai_chat(INTERVIEW_SYSTEM_PROMPT, build_report_summary_prompt(question_reviews))
-    except Exception:
-        logger.exception("AI report summary failed; using per-question highlights")
-        return None
-    if not isinstance(result, dict):
-        return None
-    strengths = _unique_strings(_string_list(result.get("strengths")))[:REPORT_SUMMARY_MAX_ITEMS]
-    weaknesses = _unique_strings(_string_list(result.get("weaknesses")))[:REPORT_SUMMARY_MAX_ITEMS]
-    practice_topics = _unique_strings(_string_list(result.get("practiceTopics")))[:REPORT_SUMMARY_MAX_ITEMS]
-    if not strengths and not weaknesses:
-        return None
-    return strengths, weaknesses, practice_topics
-
-
-def _first_item_per_review(question_reviews: list[dict], field: str) -> list[str]:
-    """Fallback summary: the leading point of each question, de-duplicated and capped."""
-    firsts = [review[field][0] for review in question_reviews if review.get(field)]
-    return _unique_strings(firsts)[:REPORT_SUMMARY_MAX_ITEMS]
-
-
 def _get_latest_answers_by_question(session: InterviewSession) -> dict[str, InterviewAnswer]:
     latest_answers = {}
     for answer in session.answers:
@@ -1338,36 +1190,6 @@ def _unique_strings(values: list[str]) -> list[str]:
         seen.add(value)
         result.append(value)
     return result
-
-
-def _build_practice_topics(weaknesses: list[str], rubric_averages: dict[str, int]) -> list[str]:
-    topics = [
-        ALL_DIMENSIONS[key].practice_topic
-        for key, average in rubric_averages.items()
-        if key in ALL_DIMENSIONS and average < 75
-    ]
-
-    weakness_text = " ".join(weaknesses)
-    keyword_topics = [
-        ("量化", "量化结果"),
-        ("指标", "量化结果"),
-        ("压测", "验证方法"),
-        ("验证", "验证方法"),
-        ("技术", "技术原理与取舍分析"),
-        ("结构", "STAR 结构化表达"),
-    ]
-    for keyword, topic in keyword_topics:
-        if keyword in weakness_text:
-            topics.append(topic)
-
-    return _unique_strings(topics)[:6]
-
-
-def _build_report_summary(overall_score: int | None, answered_count: int, practice_topics: list[str]) -> str:
-    score_text = f"{overall_score} 分" if overall_score is not None else "暂无总分"
-    if practice_topics:
-        return f"本轮面试已完成 {answered_count} 题，平均表现为 {score_text}。后续优先练习：{'、'.join(practice_topics[:3])}。"
-    return f"本轮面试已完成 {answered_count} 题，平均表现为 {score_text}。建议继续复盘逐题反馈并补充项目细节。"
 
 
 def _session_to_out(session: InterviewSession) -> InterviewSessionOut:
@@ -1421,41 +1243,4 @@ def _answer_to_out(answer: InterviewAnswer) -> InterviewAnswerOut:
         weaknesses_json=answer.weaknesses_json,
         follow_up_question=answer.follow_up_question,
         created_at=answer.created_at,
-    )
-
-
-def _report_to_out(report: InterviewReport) -> InterviewReportOut:
-    data = report.report_json or {}
-    question_reviews = [
-        InterviewQuestionReviewOut(
-            question_id=str(item.get("questionId") or ""),
-            is_follow_up=bool(item.get("isFollowUp")),
-            question=str(item.get("question") or ""),
-            answer_text=str(item.get("answerText") or ""),
-            category=str(item.get("category") or ""),
-            score=item.get("score") if isinstance(item.get("score"), int) else None,
-            feedback=item.get("feedback"),
-            strengths=_string_list(item.get("strengths")),
-            weaknesses=_string_list(item.get("weaknesses")),
-            follow_up_question=item.get("followUpQuestion"),
-            rubric_scores=_normalize_rubric_scores(item.get("rubricScores") or {}),
-        )
-        for item in data.get("questionReviews", [])
-        if isinstance(item, dict)
-    ]
-    return InterviewReportOut(
-        id=report.id,
-        session_id=report.session_id,
-        overall_score=data.get("overallScore") if isinstance(data.get("overallScore"), int) else report.overall_score,
-        answered_count=int(data.get("answeredCount") or len(question_reviews)),
-        question_count=int(data.get("questionCount") or len(question_reviews)),
-        rubric_averages=_normalize_rubric_scores(data.get("rubricAverages") or {}),
-        strengths=_string_list(data.get("strengths")),
-        weaknesses=_string_list(data.get("weaknesses")),
-        follow_up_questions=_string_list(data.get("followUpQuestions")),
-        practice_topics=_string_list(data.get("practiceTopics")),
-        question_reviews=question_reviews,
-        summary=str(data.get("summary") or ""),
-        created_at=report.created_at,
-        updated_at=report.updated_at,
     )

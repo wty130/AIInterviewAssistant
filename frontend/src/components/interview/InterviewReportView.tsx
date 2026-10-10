@@ -4,11 +4,16 @@ import AssessmentRoundedIcon from '@mui/icons-material/AssessmentRounded'
 import CheckCircleRoundedIcon from '@mui/icons-material/CheckCircleRounded'
 import DownloadRoundedIcon from '@mui/icons-material/DownloadRounded'
 import { saveFile } from '../../api/http'
-import { fetchInterviewReportPdf, getInterviewReport } from '../../api/interview'
+import { fetchInterviewReportPdf, getInterviewReport, regenerateInterviewReport } from '../../api/interview'
 import type { InterviewReport } from '../../types/interview'
 import { rubricLabels } from './interviewDisplay'
 
 const REPORT_POINTS_PREVIEW_COUNT = 5
+const REPORT_POLL_INTERVAL_MS = 3000
+
+function isReportInProgress(report: InterviewReport | null) {
+  return report?.status === 'pending' || report?.status === 'running'
+}
 
 interface InterviewReportViewProps {
   sessionId: string
@@ -20,7 +25,9 @@ export function InterviewReportView({ sessionId, onBack }: InterviewReportViewPr
   const [report, setReport] = useState<InterviewReport | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [isExporting, setIsExporting] = useState(false)
+  const [isRegenerating, setIsRegenerating] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const isInProgress = isReportInProgress(report)
 
   useEffect(() => {
     let cancelled = false
@@ -38,6 +45,37 @@ export function InterviewReportView({ sessionId, onBack }: InterviewReportViewPr
       cancelled = true
     }
   }, [sessionId])
+
+  // The answers are evaluated in the background; check back until the report is ready or failed.
+  useEffect(() => {
+    if (!isInProgress) return
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      getInterviewReport(sessionId)
+        .then((nextReport) => {
+          if (!cancelled) setReport(nextReport)
+        })
+        .catch((err: unknown) => {
+          if (!cancelled) setError(err instanceof Error ? err.message : '加载复盘报告失败')
+        })
+    }, REPORT_POLL_INTERVAL_MS)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [isInProgress, report, sessionId])
+
+  async function handleRegenerate() {
+    setIsRegenerating(true)
+    setError(null)
+    try {
+      setReport(await regenerateInterviewReport(sessionId))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '重新生成报告失败')
+    } finally {
+      setIsRegenerating(false)
+    }
+  }
 
   async function handleExport() {
     if (!report || isExporting) return
@@ -68,7 +106,7 @@ export function InterviewReportView({ sessionId, onBack }: InterviewReportViewPr
         <Box className="interview-report-header-actions">
           <Button
             variant="contained"
-            disabled={!report || isExporting}
+            disabled={report?.status !== 'ready' || isExporting}
             startIcon={isExporting ? <CircularProgress color="inherit" size={16} /> : <DownloadRoundedIcon />}
             onClick={() => void handleExport()}
           >
@@ -87,8 +125,40 @@ export function InterviewReportView({ sessionId, onBack }: InterviewReportViewPr
         </Box>
       )}
 
-      {!isLoading && report && (
+      {!isLoading && isInProgress && (
+        <Paper className="interview-record-state">
+          <CircularProgress size={26} />
+          <Typography>AI 正在分批评估你的回答并生成复盘报告，通常需要几十秒...</Typography>
+        </Paper>
+      )}
+
+      {!isLoading && report?.status === 'failed' && (
+        <Alert
+          severity="error"
+          action={
+            <Button color="inherit" size="small" disabled={isRegenerating} onClick={() => void handleRegenerate()}>
+              重新生成
+            </Button>
+          }
+        >
+          复盘报告生成失败：{report.error || '未知错误'}
+        </Alert>
+      )}
+
+      {!isLoading && report?.status === 'ready' && (
         <>
+          {report.degraded_count > 0 && (
+            <Alert
+              severity="warning"
+              action={
+                <Button color="inherit" size="small" disabled={isRegenerating} onClick={() => void handleRegenerate()}>
+                  重新生成
+                </Button>
+              }
+            >
+              有 {report.degraded_count} 题因模型评估失败未计分，未计入平均分。可以稍后重新生成报告。
+            </Alert>
+          )}
           <Box className="interview-report-summary">
             <Paper className="interview-stat-card">
               <Box className="interview-stat-card__icon purple"><AssessmentRoundedIcon /></Box>
@@ -108,6 +178,30 @@ export function InterviewReportView({ sessionId, onBack }: InterviewReportViewPr
               <Typography>{report.summary}</Typography>
             </Paper>
           </Box>
+
+          {report.overall_feedback && (
+            <Paper className="interview-report-card">
+              <Typography variant="h6">综合评价</Typography>
+              <Typography>{report.overall_feedback}</Typography>
+            </Paper>
+          )}
+
+          {report.category_scores.length > 0 && (
+            <Paper className="interview-report-card">
+              <Typography variant="h6">分类得分</Typography>
+              <Box className="interview-rubric">
+                {report.category_scores.map((item) => (
+                  <Box className="interview-rubric__row" key={item.category}>
+                    <Box className="interview-rubric__label">
+                      <Typography component="span">{item.category}（{item.count} 题）</Typography>
+                      <Typography component="strong">{item.score}</Typography>
+                    </Box>
+                    <LinearProgress variant="determinate" value={Math.max(0, Math.min(100, item.score))} />
+                  </Box>
+                ))}
+              </Box>
+            </Paper>
+          )}
 
           <Paper className="interview-report-card">
             <Typography variant="h6">能力维度</Typography>
@@ -153,7 +247,11 @@ export function InterviewReportView({ sessionId, onBack }: InterviewReportViewPr
                       <Typography component="strong">第 {index + 1} 题</Typography>
                       {item.is_follow_up && <Chip size="small" color="secondary" label="追问" />}
                     </Box>
-                    <Chip size="small" label={`${item.score ?? '-'} 分`} color="primary" />
+                    <Chip
+                      size="small"
+                      label={item.unscored ? '不计分' : item.degraded ? '评估失败' : `${item.score ?? '-'} 分`}
+                      color={item.degraded ? 'warning' : item.unscored ? 'default' : 'primary'}
+                    />
                   </Box>
                   <Typography className="interview-report-question__title">{item.question}</Typography>
                   <Box className="interview-report-answer">
@@ -161,6 +259,19 @@ export function InterviewReportView({ sessionId, onBack }: InterviewReportViewPr
                     <Typography>{item.answer_text || '暂无回答记录'}</Typography>
                   </Box>
                   <Typography color="text.secondary">{item.feedback || '暂无反馈'}</Typography>
+                  {item.reference_answer && (
+                    <Box className="interview-report-answer">
+                      <Typography component="strong">参考答案</Typography>
+                      <Typography>{item.reference_answer}</Typography>
+                      {item.key_points.length > 0 && (
+                        <Box className="interview-report-tags">
+                          {item.key_points.map((point) => (
+                            <Chip key={point} size="small" label={point} variant="outlined" />
+                          ))}
+                        </Box>
+                      )}
+                    </Box>
+                  )}
                   {item.follow_up_question && (
                     <Alert severity="info">延伸思考：{item.follow_up_question}</Alert>
                   )}

@@ -66,12 +66,22 @@ export function generateInterviewQuestions(sessionId: string): Promise<Interview
   )
 }
 
-export function evaluateInterviewAnswer(
+/** Record an answer; answers are scored together once the interview is finished. */
+export function submitInterviewAnswer(
   sessionId: string,
   payload: {
     question_id: string
     answer_text: string
   },
 ): Promise<InterviewAnswer> {
-  return postJson<InterviewAnswer>(`${INTERVIEW_API_URL}/${sessionId}/answers/evaluate`, payload, messages)
+  return postJson<InterviewAnswer>(`${INTERVIEW_API_URL}/${sessionId}/answers`, payload, messages)
+}
+
+/** End the interview, possibly before every question is answered, and start building the report. */
+export function finishInterview(sessionId: string): Promise<InterviewSession> {
+  return requestJson<InterviewSession>(`${INTERVIEW_API_URL}/${sessionId}/finish`, { method: 'POST' }, messages)
+}
+
+export function regenerateInterviewReport(sessionId: string): Promise<InterviewReport> {
+  return requestJson<InterviewReport>(`${INTERVIEW_API_URL}/${sessionId}/report/regenerate`, { method: 'POST' }, messages)
 }

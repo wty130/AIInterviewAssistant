@@ -1,12 +1,20 @@
-from fastapi import APIRouter, Depends, Query, Response
+import logging
+import threading
+
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Response
 from sqlalchemy.orm import Session
 
 from app.common.response import success
-from app.core.database import get_db
-from app.modules.interview.models import InterviewReport, InterviewSession
-from app.modules.interview.report import (
-    build_interview_report_filename,
+from app.core.database import SessionLocal, get_db
+from app.modules.interview.report import build_interview_report_filename
+from app.modules.interview.reporting import (
     export_interview_report_pdf,
+    get_interview_report,
+    list_unfinished_report_session_ids,
+    queue_interview_report,
+    queue_report_if_finished,
+    regenerate_interview_report,
+    run_interview_report,
 )
 from app.modules.interview.schemas import InterviewAnswerCreate, InterviewCreate, InterviewQuestionCreate
 from app.modules.interview.service import (
@@ -16,7 +24,6 @@ from app.modules.interview.service import (
     finish_interview_session,
     generate_interview_questions,
     get_interview_messages,
-    get_interview_report,
     get_interview_session,
     list_interview_sessions,
     list_interview_skills,
@@ -26,6 +33,24 @@ from app.modules.interview.service import (
 from app.modules.resume.report import build_content_disposition
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+
+
+def resume_unfinished_reports() -> None:
+    """Re-run report evaluations left queued or interrupted by a restart, in a background thread."""
+
+    def run() -> None:
+        db = SessionLocal()
+        try:
+            session_ids = list_unfinished_report_session_ids(db)
+        finally:
+            db.close()
+        if session_ids:
+            logger.info("Resuming %d interview report(s)", len(session_ids))
+        for session_id in session_ids:
+            run_interview_report(session_id)
+
+    threading.Thread(target=run, name="interview-report-recovery", daemon=True).start()
 
 
 @router.post("")
@@ -83,9 +108,12 @@ def generate_questions(session_id: str, db: Session = Depends(get_db)):
 def create_answer(
     session_id: str,
     payload: InterviewAnswerCreate,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
     answer = submit_interview_answer(db, session_id, payload)
+    if queue_report_if_finished(db, session_id):
+        background_tasks.add_task(run_interview_report, session_id)
     return success(answer.model_dump(mode="json"), message="created")
 
 
@@ -93,9 +121,12 @@ def create_answer(
 def evaluate_answer(
     session_id: str,
     payload: InterviewAnswerCreate,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
     answer = evaluate_interview_answer(db, session_id, payload)
+    if queue_report_if_finished(db, session_id):
+        background_tasks.add_task(run_interview_report, session_id)
     return success(answer.model_dump(mode="json"), message="evaluated")
 
 
@@ -105,17 +136,25 @@ def get_messages(session_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/{session_id}/report")
-def get_report(session_id: str, db: Session = Depends(get_db)):
-    report = get_interview_report(db, session_id)
+def get_report(session_id: str, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+    report, queued = get_interview_report(db, session_id)
+    if queued:
+        background_tasks.add_task(run_interview_report, session_id)
     return success(report.model_dump(mode="json"))
+
+
+@router.post("/{session_id}/report/regenerate")
+def regenerate_report(session_id: str, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+    report, queued = regenerate_interview_report(db, session_id)
+    if queued:
+        background_tasks.add_task(run_interview_report, session_id)
+    return success(report.model_dump(mode="json"), message="queued")
 
 
 @router.get("/{session_id}/report.pdf")
 def download_report(session_id: str, db: Session = Depends(get_db)):
-    pdf_bytes = export_interview_report_pdf(db, session_id)
-    session = db.query(InterviewSession).filter(InterviewSession.id == session_id).first()
-    report = db.query(InterviewReport).filter(InterviewReport.session_id == session_id).first()
-    filename = build_interview_report_filename(session, report) if session else "interview-review-report.pdf"
+    pdf_bytes, session, report = export_interview_report_pdf(db, session_id)
+    filename = build_interview_report_filename(session, report)
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
@@ -124,6 +163,8 @@ def download_report(session_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/{session_id}/finish")
-def finish_interview(session_id: str, db: Session = Depends(get_db)):
+def finish_interview(session_id: str, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
     session = finish_interview_session(db, session_id)
+    if queue_interview_report(db, session_id)[1]:
+        background_tasks.add_task(run_interview_report, session_id)
     return success(session.model_dump(mode="json"), message="finished")

@@ -1,11 +1,26 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Alert, Box, Button, Chip, CircularProgress, LinearProgress, Paper, TextField, Typography } from '@mui/material'
+import {
+  Alert,
+  Box,
+  Button,
+  Chip,
+  CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogContentText,
+  DialogTitle,
+  LinearProgress,
+  Paper,
+  TextField,
+  Typography,
+} from '@mui/material'
 import AssessmentRoundedIcon from '@mui/icons-material/AssessmentRounded'
 import CheckCircleRoundedIcon from '@mui/icons-material/CheckCircleRounded'
 import GroupsRoundedIcon from '@mui/icons-material/GroupsRounded'
 import KeyboardVoiceRoundedIcon from '@mui/icons-material/KeyboardVoiceRounded'
 import SendRoundedIcon from '@mui/icons-material/SendRounded'
-import { evaluateInterviewAnswer, generateInterviewQuestions, getInterviewSession } from '../../api/interview'
+import { finishInterview, generateInterviewQuestions, getInterviewSession, submitInterviewAnswer } from '../../api/interview'
 import type { InterviewAnswer, InterviewDetail, InterviewQuestion, InterviewStage } from '../../types/interview'
 import { isKnowledgeSession, rubricLabels } from './interviewDisplay'
 
@@ -35,6 +50,8 @@ export function MockInterviewSession({
   const [isLoading, setIsLoading] = useState(true)
   const [isGenerating, setIsGenerating] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [isFinishDialogOpen, setIsFinishDialogOpen] = useState(false)
+  const [isFinishing, setIsFinishing] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   function applySession(detail: InterviewDetail) {
@@ -62,7 +79,8 @@ export function MockInterviewSession({
   }, [sessionId])
 
   const currentQuestion = useMemo(() => {
-    if (!session || session.questions.length === 0) return null
+    // A finished interview (possibly ended early) has no current question.
+    if (!session || session.questions.length === 0 || session.status === 'finished') return null
     return session.questions.find(
       (question) => !session.answers.some((answer) => answer.question_id === question.id),
     ) ?? null
@@ -98,7 +116,7 @@ export function MockInterviewSession({
     setError(null)
 
     try {
-      await evaluateInterviewAnswer(sessionId, {
+      await submitInterviewAnswer(sessionId, {
         question_id: currentQuestion.id,
         answer_text: submittedAnswerText,
       })
@@ -108,6 +126,20 @@ export function MockInterviewSession({
       setError(err instanceof Error ? err.message : '提交答案失败')
     } finally {
       setIsSubmitting(false)
+    }
+  }
+
+  async function handleFinishEarly() {
+    setIsFinishing(true)
+    setError(null)
+    try {
+      await finishInterview(sessionId)
+      setIsFinishDialogOpen(false)
+      onOpenReport(sessionId)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '提前交卷失败')
+    } finally {
+      setIsFinishing(false)
     }
   }
 
@@ -192,7 +224,12 @@ export function MockInterviewSession({
                   </Box>
                 </Box>
 
-                {activeAnswer && (
+                {activeAnswer && activeAnswer.score === null && (
+                  <Alert severity="info">
+                    {activeAnswer.feedback ?? '上一题已提交。所有回答会在面试结束后统一评分，并生成复盘报告。'}
+                  </Alert>
+                )}
+                {activeAnswer && activeAnswer.score !== null && (
                   <Box className="mock-feedback">
                     <Chip label={formatScoreLabel('上一题', activeAnswer.score)} color="primary" />
                     {activeAnswer.rubric_scores_json && (
@@ -223,11 +260,12 @@ export function MockInterviewSession({
             ) : (
               <Box className="mock-complete-state">
                 <CheckCircleRoundedIcon />
-                <Typography variant="h6">本轮面试题目已全部提交</Typography>
-                {typeof session.overall_score === 'number' && (
+                <Typography variant="h6">本轮面试已结束</Typography>
+                {typeof session.overall_score === 'number' ? (
                   <Chip label={`本轮平均分：${session.overall_score}/100`} color="primary" />
+                ) : (
+                  <Typography color="text.secondary">AI 正在统一评估你的回答，生成复盘报告，通常需要几十秒。</Typography>
                 )}
-                <Typography color="text.secondary">后续会在复盘报告中汇总薄弱点和练习建议。</Typography>
                 <Button
                   variant="outlined"
                   startIcon={<AssessmentRoundedIcon />}
@@ -235,15 +273,6 @@ export function MockInterviewSession({
                 >
                   查看复盘报告
                 </Button>
-                {activeAnswer && (
-                  <Box className="mock-feedback">
-                    <Chip label={formatScoreLabel('最后一题', activeAnswer.score)} color="primary" />
-                    <Typography>{activeAnswer.feedback || '暂无反馈'}</Typography>
-                    {activeAnswer.follow_up_question && !session.follow_up_count && (
-                      <Alert severity="info">追问：{activeAnswer.follow_up_question}</Alert>
-                    )}
-                  </Box>
-                )}
               </Box>
             )}
           </Box>
@@ -273,11 +302,32 @@ export function MockInterviewSession({
               >
                 {isSubmitting ? '评分中' : '提交'}
               </Button>
-              <Button variant="outlined" disabled>提前交卷</Button>
+              <Button
+                variant="outlined"
+                disabled={isSubmitting || !currentQuestion || session.answers.length === 0}
+                onClick={() => setIsFinishDialogOpen(true)}
+              >
+                提前交卷
+              </Button>
             </Box>
           </Box>
         </Paper>
       )}
+
+      <Dialog open={isFinishDialogOpen} onClose={isFinishing ? undefined : () => setIsFinishDialogOpen(false)}>
+        <DialogTitle>提前交卷</DialogTitle>
+        <DialogContent>
+          <DialogContentText>
+            还有 {session.questions.length - session.answers.length} 题未作答。交卷后只评估已回答的题目，并生成复盘报告，之后不能再继续作答。
+          </DialogContentText>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setIsFinishDialogOpen(false)} disabled={isFinishing}>继续答题</Button>
+          <Button variant="contained" onClick={() => void handleFinishEarly()} disabled={isFinishing}>
+            {isFinishing ? '交卷中' : '确认交卷'}
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       <Box className="mock-interview-footer">
         <Button variant="outlined" onClick={onBackToRecords}>返回面试记录</Button>

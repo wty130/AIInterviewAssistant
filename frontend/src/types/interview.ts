@@ -104,15 +104,30 @@ export interface InterviewQuestionReview {
   weaknesses: string[]
   follow_up_question: string | null
   rubric_scores: RubricScores
+  stage: InterviewStage | null
+  reference_answer: string
+  key_points: string[]
+  /** The model could not score this answer; it is left out of the averages. */
+  degraded: boolean
+  /** Self introduction and the candidate's questions are not scored. */
+  unscored: boolean
 }
+
+export type InterviewReportStatus = 'pending' | 'running' | 'ready' | 'failed'
 
 export interface InterviewReport {
   id: string
   session_id: string
+  /** Reports are evaluated in the background after the interview: poll until ready or failed. */
+  status: InterviewReportStatus | string
+  error: string | null
   overall_score: number | null
   answered_count: number
   question_count: number
+  degraded_count: number
   rubric_averages: RubricScores
+  category_scores: Array<{ category: string; score: number; count: number }>
+  overall_feedback: string
   strengths: string[]
   weaknesses: string[]
   follow_up_questions: string[]

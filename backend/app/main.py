@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 
 from app.core.config import settings
 from app.core.logging import configure_logging
+from app.modules.interview.router import resume_unfinished_reports
 from app.modules.interview.router import router as interview_router
 from app.modules.knowledge.router import resume_unfinished_processing
 from app.modules.knowledge.router import router as knowledge_router
@@ -22,6 +23,7 @@ async def lifespan(_app: FastAPI):
     logger.info("Starting %s (env=%s)", settings.app_name, settings.app_env)
     resume_unfinished_processing()
     resume_unfinished_analyses()
+    resume_unfinished_reports()
     yield
 
 

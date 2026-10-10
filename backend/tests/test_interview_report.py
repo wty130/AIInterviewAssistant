@@ -1,5 +1,7 @@
+import tempfile
 import unittest
 from io import BytesIO
+from pathlib import Path
 from unittest import mock
 
 from fastapi.testclient import TestClient
@@ -11,7 +13,20 @@ from sqlalchemy.pool import StaticPool
 from app.core.database import Base, get_db
 from app.main import app
 from app.modules.interview.models import InterviewAnswer, InterviewQuestion, InterviewSession
+from app.modules.interview.reporting import process_interview_report
 from app.modules.resume.models import Resume, ResumeAnalysis
+
+
+def _evaluation(index, feedback):
+    return {
+        "questionIndex": index,
+        "rubricScores": {"relevance": 85, "structure": 80, "technicalDepth": 78, "projectSpecificity": 82, "measurableOutcome": 70},
+        "feedback": feedback,
+        "strengths": ["职责边界清楚"],
+        "weaknesses": ["缺少量化结果"],
+        "referenceAnswer": "先讲背景，再讲方案和量化结果。",
+        "keyPoints": ["背景", "方案", "结果"],
+    }
 
 
 class InterviewReportExportTest(unittest.TestCase):
@@ -117,24 +132,34 @@ class InterviewReportExportTest(unittest.TestCase):
         app.dependency_overrides[get_db] = override_get_db
         self.client = TestClient(app)
 
-        # Report generation summarizes with the AI model; keep these tests offline and deterministic.
-        summary_patch = mock.patch(
-            "app.modules.interview.service.chat_json",
-            return_value={
-                "strengths": ["优化路径清楚"],
-                "weaknesses": ["压测方法不够具体"],
-                "practiceTopics": ["验证方法"],
-            },
-        )
-        summary_patch.start()
-        self.addCleanup(summary_patch.stop)
+        # Reports are evaluated by the AI model in a background task; run it inline and offline here.
+        def fake_ai_chat(_system_prompt, user_prompt):
+            if '"evaluations"' in user_prompt:
+                return {"evaluations": [_evaluation(0, "项目背景清楚，但需要补充量化结果。"), _evaluation(1, "优化路径清楚，可以补充压测方法。")]}
+            return {"overallFeedback": "整体扎实", "strengths": ["优化路径清楚"], "weaknesses": ["压测方法不够具体"], "practiceTopics": ["验证方法"]}
+
+        pdf_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(pdf_dir.cleanup)
+        for target, replacement in (
+            ("app.modules.interview.router.run_interview_report",
+             lambda session_id: process_interview_report(self.db, session_id, ai_chat=fake_ai_chat)),
+            ("app.modules.interview.reporting._report_pdf_path", lambda session_id: Path(pdf_dir.name) / f"{session_id}.pdf"),
+        ):
+            patcher = mock.patch(target, replacement)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _download_pdf(self):
+        # The first report request queues the evaluation, which the patched task runs right away.
+        self.assertEqual(self.client.get(f"/api/interviews/{self.session.id}/report").status_code, 200)
+        return self.client.get(f"/api/interviews/{self.session.id}/report.pdf")
 
     def tearDown(self):
         app.dependency_overrides.clear()
         self.db.close()
 
     def test_downloads_interview_report_as_pdf_attachment(self):
-        response = self.client.get(f"/api/interviews/{self.session.id}/report.pdf")
+        response = self._download_pdf()
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["content-type"], "application/pdf")
@@ -144,7 +169,7 @@ class InterviewReportExportTest(unittest.TestCase):
         self.assertGreater(len(response.content), 500)
 
     def test_interview_report_pdf_contains_answers_and_practice_topics(self):
-        response = self.client.get(f"/api/interviews/{self.session.id}/report.pdf")
+        response = self._download_pdf()
 
         extracted_text = "\n".join(page.extract_text() for page in PdfReader(BytesIO(response.content)).pages)
 
@@ -160,7 +185,7 @@ class InterviewReportExportTest(unittest.TestCase):
         self.answers[0].answer_text = long_answer
         self.db.commit()
 
-        response = self.client.get(f"/api/interviews/{self.session.id}/report.pdf")
+        response = self._download_pdf()
 
         self.assertEqual(response.status_code, 200)
         pages = PdfReader(BytesIO(response.content)).pages

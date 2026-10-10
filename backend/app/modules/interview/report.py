@@ -5,15 +5,12 @@ from pathlib import Path
 from re import sub
 from typing import Any
 
-from fastapi import HTTPException, status
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table
-from sqlalchemy.orm import Session
 
 from app.modules.interview.models import InterviewReport, InterviewSession
 from app.modules.interview.rubric import ALL_DIMENSIONS
-from app.modules.interview.service import get_interview_report
 from app.modules.resume.report import (
     _as_text,
     _build_bullet_list,
@@ -24,15 +21,6 @@ from app.modules.resume.report import (
 )
 
 INTERVIEW_REPORT_FILENAME = "interview-review-report.pdf"
-
-
-def export_interview_report_pdf(db: Session, session_id: str) -> bytes:
-    session = db.query(InterviewSession).filter(InterviewSession.id == session_id).first()
-    if not session:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Interview session not found")
-
-    report = get_interview_report(db, session_id)
-    return build_interview_report_pdf(session, report.model_dump(mode="json"))
 
 
 def build_interview_report_filename(session: InterviewSession, report: InterviewReport | None) -> str:
@@ -67,6 +55,14 @@ def build_interview_report_pdf(session: InterviewSession, report_data: dict[str,
         Paragraph(_as_text(report_data.get("summary"), "暂无整体总结。"), styles["body"]),
         Spacer(1, 5 * mm),
     ]
+    overall_feedback = _as_text(report_data.get("overall_feedback"), "")
+    if overall_feedback:
+        story.extend([Paragraph("综合评价", styles["section"]), Paragraph(overall_feedback, styles["body"]), Spacer(1, 5 * mm)])
+
+    category_scores = [item for item in report_data.get("category_scores") or [] if isinstance(item, dict)]
+    if category_scores:
+        category_table = _build_category_table(category_scores, styles)
+        story.extend([Paragraph("分类得分", styles["section"]), category_table, Spacer(1, 5 * mm)])
 
     rubric_averages = report_data.get("rubric_averages") or {}
     if isinstance(rubric_averages, dict) and rubric_averages:
@@ -117,16 +113,31 @@ def _build_rubric_table(rubric_averages: dict[str, Any], styles: dict) -> Table:
     return _styled_table(_paragraph_rows(rows, styles), [92 * mm, 76 * mm], has_header=True)
 
 
+def _build_category_table(category_scores: list[dict[str, Any]], styles: dict) -> Table:
+    rows = [["类别", "平均分", "题数"]]
+    for item in category_scores:
+        rows.append([_as_text(item.get("category"), "-"), str(item.get("score", "-")), str(item.get("count", "-"))])
+    return _styled_table(_paragraph_rows(rows, styles), [92 * mm, 40 * mm, 36 * mm], has_header=True)
+
+
 def _build_question_review_story(index: int, review: dict[str, Any], styles: dict) -> list[Any]:
     score = review.get("score")
     title = f"第 {index} 题"
     if isinstance(score, int):
         title = f"{title}｜{score} 分"
+    elif review.get("unscored"):
+        title = f"{title}｜不计分"
     rows = [
         ["问题", _as_text(review.get("question"), "-")],
         ["你的回答", _as_text(review.get("answer_text"), "暂无回答记录。")],
         ["AI 评价", _as_text(review.get("feedback"), "暂无评价。")],
     ]
+    reference_answer = _as_text(review.get("reference_answer"), "")
+    if reference_answer:
+        rows.append(["参考答案", reference_answer])
+    key_points = _as_string_list(review.get("key_points"))
+    if key_points:
+        rows.append(["核心要点", "；".join(key_points)])
     follow_up = _as_text(review.get("follow_up_question"), "")
     if follow_up:
         rows.append(["追问", follow_up])

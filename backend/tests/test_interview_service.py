@@ -12,7 +12,7 @@ from app.modules.ai.interview_prompts import (
     build_answer_evaluation_prompt,
     build_interview_questions_prompt,
 )
-from app.modules.interview.models import InterviewAnswer, InterviewReport, InterviewSession
+from app.modules.interview.models import InterviewAnswer, InterviewSession
 from app.modules.interview.schemas import InterviewAnswerCreate, InterviewCreate, InterviewQuestionCreate
 from app.modules.interview.service import (
     _build_resume_context_for_interview,
@@ -21,7 +21,6 @@ from app.modules.interview.service import (
     evaluate_interview_answer,
     generate_interview_questions,
     get_interview_messages,
-    get_interview_report,
     get_interview_session,
     list_interview_sessions,
     submit_interview_answer,
@@ -444,95 +443,6 @@ class InterviewServiceTest(unittest.TestCase):
         self.assertEqual(persisted.status, "finished")
         self.assertEqual(persisted.overall_score, 85)
 
-    def test_get_interview_report_persists_completed_session_summary(self):
-        session = self._create_analyzed_session()
-        questions = add_interview_questions(
-            self.db,
-            session.id,
-            [
-                InterviewQuestionCreate(
-                    question="请介绍一个后端项目。",
-                    category="项目深挖",
-                    difficulty="中等",
-                    reference_points_json=["项目背景", "个人职责", "量化结果"],
-                    sort_order=0,
-                ),
-                InterviewQuestionCreate(
-                    question="请说明一次性能优化。",
-                    category="工程实践",
-                    difficulty="中等",
-                    reference_points_json=["定位过程", "优化方案", "量化结果"],
-                    sort_order=1,
-                ),
-            ],
-        )
-        self.db.add_all(
-            [
-                InterviewAnswer(
-                    session_id=session.id,
-                    question_id=questions[0].id,
-                    answer_text="我负责接口设计和数据库建模。",
-                    score=78,
-                    feedback="项目背景清楚，但缺少量化结果。",
-                    rubric_scores_json={
-                        "relevance": 86,
-                        "structure": 80,
-                        "technicalDepth": 76,
-                        "projectSpecificity": 82,
-                        "measurableOutcome": 58,
-                    },
-                    strengths_json=["职责边界清楚"],
-                    weaknesses_json=["缺少量化结果"],
-                    follow_up_question="上线后带来了哪些指标变化？",
-                ),
-                InterviewAnswer(
-                    session_id=session.id,
-                    question_id=questions[1].id,
-                    answer_text="我通过缓存降低了接口耗时。",
-                    score=88,
-                    feedback="优化路径清楚，可以补充压测方法。",
-                    rubric_scores_json={
-                        "relevance": 90,
-                        "structure": 84,
-                        "technicalDepth": 86,
-                        "projectSpecificity": 88,
-                        "measurableOutcome": 80,
-                    },
-                    strengths_json=["优化路径清楚"],
-                    weaknesses_json=["压测方法不够具体"],
-                    follow_up_question="如何验证缓存没有引入一致性问题？",
-                ),
-            ]
-        )
-        self.db.commit()
-
-        def unavailable_ai(_system_prompt, _user_prompt):
-            raise RuntimeError("AI down")
-
-        with self.assertLogs("app.modules.interview.service", level="ERROR"):
-            report = get_interview_report(self.db, session.id, ai_chat=unavailable_ai)
-
-        self.assertEqual(report.session_id, session.id)
-        self.assertEqual(report.overall_score, 83)
-        self.assertEqual(report.answered_count, 2)
-        self.assertEqual(report.question_count, 2)
-        self.assertEqual(report.rubric_averages["measurableOutcome"], 69)
-        self.assertIn("缺少量化结果", report.weaknesses)
-        self.assertIn("量化结果", report.practice_topics)
-        self.assertEqual(len(report.question_reviews), 2)
-        self.assertEqual(report.question_reviews[0].answer_text, "我负责接口设计和数据库建模。")
-
-        persisted = self.db.query(InterviewReport).filter(InterviewReport.session_id == session.id).one()
-        self.assertEqual(persisted.overall_score, 83)
-        self.assertEqual(persisted.report_json["questionReviews"][0]["answerText"], "我负责接口设计和数据库建模。")
-        self.assertEqual(persisted.report_json["rubricAverages"]["measurableOutcome"], 69)
-
-        def must_not_be_called(_system_prompt, _user_prompt):
-            raise AssertionError("cached report should be reused")
-
-        reused = get_interview_report(self.db, session.id, ai_chat=must_not_be_called)
-        self.assertEqual(reused.id, persisted.id)
-
     def test_evaluate_answer_falls_back_in_development_when_ai_fails(self):
         session = self._create_analyzed_session()
         questions = add_interview_questions(
@@ -812,15 +722,8 @@ class InterviewServiceTest(unittest.TestCase):
             self.db, session.id, InterviewAnswerCreate(question_id=detail.questions[1].id, answer_text="IO 多路复用"), ai_chat=fake_evaluation
         )
         finished = get_interview_session(self.db, session.id)
-        report = get_interview_report(
-            self.db,
-            session.id,
-            ai_chat=lambda *_args: {"strengths": ["回答准确"], "weaknesses": ["缺少原理"], "practiceTopics": ["Redis 原理"]},
-        )
 
         self.assertEqual(finished.status, "finished")
-        self.assertEqual(report.question_count, 2)
-        self.assertEqual([review.is_follow_up for review in report.question_reviews], [False, True])
 
     def test_create_session_validates_question_and_follow_up_counts(self):
         with self.assertRaises(ValidationError):
@@ -918,85 +821,6 @@ class InterviewServiceTest(unittest.TestCase):
         )
         self.assertIsNotNone(answer.score)
 
-    def test_report_uses_ai_summary_and_rebuilds_reports_from_older_versions(self):
-        session = self._create_analyzed_session()
-        questions = add_interview_questions(
-            self.db,
-            session.id,
-            [
-                InterviewQuestionCreate(question=f"第 {index} 题", sort_order=index)
-                for index in range(3)
-            ],
-        )
-        for question in questions:
-            self.db.add(
-                InterviewAnswer(
-                    session_id=session.id,
-                    question_id=question.id,
-                    answer_text="回答",
-                    score=80,
-                    strengths_json=[f"{question.question}优点A", f"{question.question}优点B"],
-                    weaknesses_json=[f"{question.question}不足A", f"{question.question}不足B"],
-                )
-            )
-        # A report cached by the previous format: every point from every question, no version.
-        self.db.add(
-            InterviewReport(
-                session_id=session.id,
-                overall_score=80,
-                report_json={"overallScore": 80, "strengths": ["旧"] * 6, "weaknesses": ["旧"] * 6},
-            )
-        )
-        self.db.commit()
-        prompts: list[str] = []
-
-        def fake_ai_chat(_system_prompt, user_prompt):
-            prompts.append(user_prompt)
-            return {
-                "strengths": ["表达清晰", "表达清晰", "覆盖全面"],
-                "weaknesses": ["缺少原理"],
-                "practiceTopics": ["底层原理", "边界条件"],
-            }
-
-        report = get_interview_report(self.db, session.id, ai_chat=fake_ai_chat)
-
-        self.assertEqual(len(prompts), 1)
-        self.assertIn("第 0 题优点A", prompts[0])
-        self.assertEqual(report.strengths, ["表达清晰", "覆盖全面"])
-        self.assertEqual(report.weaknesses, ["缺少原理"])
-        self.assertEqual(report.practice_topics, ["底层原理", "边界条件"])
-        # Per-question detail is still available in the reviews.
-        self.assertEqual(report.question_reviews[0].strengths, ["第 0 题优点A", "第 0 题优点B"])
-        self.assertEqual(self.db.query(InterviewReport).filter(InterviewReport.session_id == session.id).count(), 1)
-
-    def test_report_fallback_summary_takes_first_point_per_question(self):
-        session = self._create_analyzed_session()
-        questions = add_interview_questions(
-            self.db,
-            session.id,
-            [InterviewQuestionCreate(question=f"第 {index} 题", sort_order=index) for index in range(7)],
-        )
-        for question in questions:
-            self.db.add(
-                InterviewAnswer(
-                    session_id=session.id,
-                    question_id=question.id,
-                    answer_text="回答",
-                    score=80,
-                    strengths_json=[f"{question.question}优点", "通用优点"],
-                    weaknesses_json=[f"{question.question}不足"],
-                )
-            )
-        self.db.commit()
-
-        with self.assertLogs("app.modules.interview.service", level="ERROR"):
-            report = get_interview_report(
-                self.db, session.id, ai_chat=lambda *_args: (_ for _ in ()).throw(RuntimeError("down"))
-            )
-
-        self.assertEqual(report.strengths, [f"第 {index} 题优点" for index in range(5)])
-        self.assertEqual(len(report.weaknesses), 5)
-
     def test_app_registers_interview_routes(self):
         from app.main import app
 
@@ -1010,6 +834,7 @@ class InterviewServiceTest(unittest.TestCase):
         self.assertIn("/api/interviews/{session_id}/answers/evaluate", paths)
         self.assertIn("/api/interviews/{session_id}/messages", paths)
         self.assertIn("/api/interviews/{session_id}/finish", paths)
+        self.assertIn("/api/interviews/{session_id}/report/regenerate", paths)
         self.assertIn("/api/interviews/{session_id}/report", paths)
 
     def _create_knowledge_base(
